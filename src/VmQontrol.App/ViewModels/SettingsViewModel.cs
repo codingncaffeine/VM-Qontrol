@@ -313,6 +313,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Notes = m.Notes;
         OnPowerOff = PowerOffOptions.First(o => o.Value == m.OnPowerOff.ToString());
         Guest = GuestChoices.FirstOrDefault(g => g.Os == m.Guest.Os && g.Release == m.Guest.Release) ?? GuestChoices.FirstOrDefault(g => g.Os == m.Guest.Os);
+        _guestAtOpen = Guest;
         MemoryAuto = m.MemoryMiB is null;
         MemoryGb = m.MemoryMiB is { } mib ? mib / 1024m : RecommendedMemoryGb();
         CoresAuto = m.Cpu.Cores is null;
@@ -403,6 +404,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _notes;
     [ObservableProperty] private GuestChoice? _guest;
+
+    /// <summary>
+    /// The list entry the page opened on. The list is shorter than the systems a machine can be (macOS releases, Windows
+    /// Server years): the machine's own system stays as it is unless the person picks another entry.
+    /// </summary>
+    private readonly GuestChoice? _guestAtOpen;
 
     // Memory and processors
     [ObservableProperty] private bool _memoryAuto;
@@ -800,7 +807,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Name = Name.Trim().Length > 0 ? Name.Trim() : o.Name,
             Notes = Notes,
             OnPowerOff = Enum.Parse<DiscardMode>(OnPowerOff.Value!),
-            Guest = Guest is { } g ? o.Guest with { Os = g.Os, Release = g.Release } : o.Guest,
+            Guest = Guest is { } g && g != _guestAtOpen ? o.Guest with { Os = g.Os, Release = g.Release } : o.Guest,
             MemoryMiB = MemoryAuto ? null : (long)(MemoryGb * 1024),
             Cpu = new CpuConfig
             {
