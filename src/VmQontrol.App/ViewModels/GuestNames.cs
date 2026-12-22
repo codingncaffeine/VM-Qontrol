@@ -15,6 +15,7 @@ public static class GuestNames
             "2012r2" or "2k12r2" => " 2012 R2",
             _ => " " + Title(g.Release),
         };
+        if (GuestHardware.IsBazzite(g)) return "Bazzite";
         return g.Os switch
         {
             "windows" => "Windows" + release,

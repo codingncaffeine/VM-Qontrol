@@ -755,9 +755,9 @@ public sealed partial class NewMachineViewModel : ObservableObject
                 return new DiscDetection(false, GuestMapping.ToGuest(match.Os), $"{match.Os.Name}.{also}", [], match.Os.Name, linux);
             }
 
-            // Omarchy (Arch Linux underneath) labels its discs OMARCHY_<year><month>; osinfo-db has no entry for it.
-            if (volume.VolumeId.StartsWith("OMARCHY", StringComparison.OrdinalIgnoreCase))
-                return new DiscDetection(false, new GuestConfig { Os = "linux", OsInfoId = "http://archlinux.org/archlinux/rolling" }, "Omarchy, built on Arch Linux.", [], "Omarchy", linux);
+            // Systems osinfo-db has no entry for (Omarchy, Bazzite), named by their label or file name.
+            if (KnownDiscs.Identify(volume.VolumeId, path) is { } known)
+                return new DiscDetection(false, known.Guest, known.Text, [], known.Name, linux);
 
             return new DiscDetection(false, new GuestConfig { Os = "linux" }, $"A disc labeled \"{volume.VolumeId}\". Its system is not known; choose it on the next page.", [], volume.VolumeId, linux);
         }

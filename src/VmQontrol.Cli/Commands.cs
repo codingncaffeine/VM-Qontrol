@@ -517,7 +517,9 @@ internal static class Commands
 
         if (db.Identify(iso) is not { } match)
         {
-            output.WriteLine("No operating system in osinfo-db recognizes this disc.");
+            output.WriteLine(KnownDiscs.Identify(iso.VolumeId, file) is { } known
+                ? $"System:    {known.Text}"
+                : "No operating system in osinfo-db recognizes this disc.");
             return 0;
         }
 
@@ -561,6 +563,11 @@ internal static class Commands
             {
                 guest = GuestMapping.ToGuest(match.Os);
                 output.WriteLine($"Detected {match.Os.Name}{(match.Ambiguous.Count > 0 ? $" (or {string.Join(", ", match.Ambiguous.Select(a => a.Name))}; pass --os to choose)" : "")}.");
+            }
+            else if (KnownDiscs.Identify(volume.VolumeId, iso) is { } known)
+            {
+                guest = known.Guest;
+                output.WriteLine($"Detected {known.Text}");
             }
         }
 
@@ -660,7 +667,7 @@ internal static class Commands
             Firmware = uefi ? FirmwareKind.Uefi : FirmwareKind.Bios,
             Tpm = args.Contains("--tpm") || (isWindows && guest.Release == "11"),
             SecureBoot = uefi && !args.Contains("--no-secure-boot") && (args.Contains("--secure-boot") || Recommendations.SecureBoot(guest, host())),
-            DiskGiB = Number("--disk-gib") ?? (isWindows ? 64 : guest.Os == "macos" ? 128 : 32),
+            DiskGiB = Number("--disk-gib") ?? (isWindows ? 64 : guest.Os == "macos" ? 128 : GuestHardware.IsBazzite(guest) ? 120 : 32),
             WindowsEasyInstall = easy,
             LinuxEasyInstall = linuxEasy,
         });

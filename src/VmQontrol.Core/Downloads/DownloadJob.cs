@@ -136,6 +136,10 @@ public sealed class DownloadJob(CatalogEntry entry, string libraryRoot, string m
             Id = Guid.NewGuid().ToString("N"),
             Name = name,
             ImportedFrom = null,
+            // The catalog's own name for the system, where the machine's settings depend on it (Bazzite: UEFI only, its sizes).
+            Guest = string.Equals(import.Machine.Guest.Os, "linux", StringComparison.Ordinal) && name.Contains("bazzite", StringComparison.OrdinalIgnoreCase)
+                ? m.Guest with { OsInfoId = GuestHardware.BazziteId }
+                : m.Guest,
             Disks = m.Disks.Select(d => d with { File = Move(d.File) }).ToList(),
             Media = m.Media.Where(x => x.Role != MediaRole.Unattended || File.Exists(x.File)).Select(x => x with { File = Move(x.File) }).ToList(),
             Firmware = m.Firmware with { VarsFile = Move(m.Firmware.VarsFile), CodeFile = m.Firmware.CodeFile is { } c ? Move(c) : null },

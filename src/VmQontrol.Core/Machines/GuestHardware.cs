@@ -36,6 +36,15 @@ public sealed record GuestDevices(bool InboxDevicesOnly, string NetworkModel, bo
 /// </summary>
 public static class GuestHardware
 {
+    /// <summary>The identifier VM Qontrol gives Bazzite, which osinfo-db has no entry for (<see cref="Media.KnownDiscs"/>).</summary>
+    public const string BazziteId = "https://bazzite.gg/bazzite";
+
+    /// <summary>
+    /// Bazzite: by its own documentation it runs on UEFI only (legacy boot is unsupported) and needs 8 GB of memory and
+    /// 50 GB of disk, with 120 GB recommended.
+    /// </summary>
+    public static bool IsBazzite(GuestConfig guest) => guest.Os == "linux" && string.Equals(guest.OsInfoId, BazziteId, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Windows' kernel version for a guest profile (6.1 = Windows 7), or <c>null</c> when the release is not known.</summary>
     public static Version? WindowsVersion(GuestConfig guest)
     {
@@ -111,6 +120,13 @@ public static class GuestHardware
 
         if (guest.Os == "macos")
             return new FirmwareAdvice(FirmwareKind.Uefi, false, false, "macOS only starts with UEFI firmware.", BiosProblem: "macOS does not start on BIOS firmware.");
+
+        if (IsBazzite(guest))
+        {
+            return new FirmwareAdvice(FirmwareKind.Uefi, false, false,
+                hasUefi ? "Bazzite runs on UEFI firmware only; its makers do not support the old BIOS." : $"Bazzite runs on UEFI firmware only. {missing}",
+                BiosProblem: "Bazzite does not support BIOS firmware: its installer stops there. Choose UEFI.");
+        }
 
         if (guest.Os is "windows" or "windows-server")
         {

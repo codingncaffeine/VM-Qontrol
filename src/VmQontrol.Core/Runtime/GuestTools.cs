@@ -84,6 +84,9 @@ public static class GuestTools
                 => $"sudo xbps-install -y {Packages} && sudo ln -s /etc/sv/qemu-ga /var/service/",
             "gentoo"
                 => "sudo emerge app-emulation/qemu-guest-agent app-emulation/spice-vdagent && sudo rc-update add qemu-guest-agent default",
+            // Fedora Atomic underneath: packages are layered onto the image, and take effect at the next start.
+            "bazzite"
+                => $"sudo rpm-ostree install --idempotent {Packages} && systemctl reboot",
             "nixos"
                 => "Add to configuration.nix: services.qemuGuest.enable = true; services.spice-vdagentd.enable = true; then: sudo nixos-rebuild switch",
             _ => $"Install the packages {Packages} with the system's package manager, then: {Enable}",

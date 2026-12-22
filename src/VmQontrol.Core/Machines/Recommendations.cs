@@ -51,6 +51,8 @@ public static class Recommendations
 
         // Memory: quickemu's band for this host, raised to what the system recommends, capped at half the host.
         var band = QuickemuMemoryMiB(host.MemoryGB);
+        // Bazzite states its own needs: 8 GB of memory (its installer fails with less), 50 GB of disk, 120 recommended.
+        var bazzite = GuestHardware.IsBazzite(guest);
         // A Windows older than 10 was made for computers with a few gigabytes (32-bit ones cannot use more than 4, and
         // Windows 7's home editions stop at 8 or 16): more than 4 GB would go unused. XP and older: 2 GB.
         var older = GuestHardware.WindowsVersion(guest) is { Major: < 10 } nt ? nt : null;
@@ -61,6 +63,7 @@ public static class Recommendations
             "windows" or "windows-server" when older is { Major: < 6 } => 512L,
             "windows" or "windows-server" => 2048L,
             "macos" => 8192L,
+            _ when bazzite => 8192L,
             _ => osMinimum?.RamBytes is { } r ? r / (1024 * 1024) : 512,
         };
         var wanted = Math.Min(olderCapMiB, Math.Max(band, osRecommended?.RamBytes is { } rr ? rr / (1024 * 1024) : 0));
@@ -100,11 +103,12 @@ public static class Recommendations
             };
 
         // Disk: what the system recommends, with room to work; the file only grows as it is used.
-        var minDisk = guest.Os switch { "windows" when guest.Release == "11" => 64L, "windows" or "windows-server" => 32L, "macos" => 64L, _ => osMinimum?.StorageBytes is { } s ? Math.Max(8, s / (1L << 30)) : 8 };
+        var minDisk = guest.Os switch { "windows" when guest.Release == "11" => 64L, "windows" or "windows-server" => 32L, "macos" => 64L, _ when bazzite => 50L, _ => osMinimum?.StorageBytes is { } s ? Math.Max(8, s / (1L << 30)) : 8 };
         var disk = guest.Os switch
         {
             "windows" or "windows-server" => 80L,
             "macos" => 128L,
+            _ when bazzite => 120L,
             _ => Math.Max(32, osRecommended?.StorageBytes is { } sb ? sb / (1L << 30) * 2 : 32),
         };
         disk = Math.Max(disk, minDisk);
