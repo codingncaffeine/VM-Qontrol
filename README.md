@@ -36,8 +36,10 @@ open the app's welcome page, to see what is missing and the command that install
   checksums, and against their signatures where the publisher signs (Ubuntu, Debian, Fedora, Alpine, Omarchy); every source is
   listed on the wiki's [Download Sources and Verification](https://github.com/codingncaffeine/VM-Qontrol/wiki/Download-Sources-and-Verification)
   page. The system is detected from the media, and **Easy Install** sets up
-  Windows and the major Linux distributions unattended. "Lean Windows" leaves out the bundled promotions, games and
-  ads while installing Microsoft's own, untouched Windows.
+  Windows (7, 10 and 11) and the major Linux distributions unattended; a product key or name entered wrong can be
+  changed after the install has started. The firmware (UEFI or BIOS) is recommended for the system being installed,
+  with the reason. "Lean Windows" leaves out the bundled promotions, games and ads while installing Microsoft's own,
+  untouched Windows 10 or 11.
 - **Settings that explain themselves**: memory, processors, disks, CD/DVD, network, USB, sound, display, TPM,
   firmware and boot, each saying what it does, the recommended value, and when a change takes effect. Memory and
   processors can be added while a machine runs. Disks on VirtIO, VirtIO SCSI, NVMe or SATA, grown or compacted;
@@ -82,7 +84,7 @@ New here? [Getting started](https://github.com/codingncaffeine/VM-Qontrol/wiki/G
 | Shared folders (optional) | `virtiofsd` | `virtiofsd` | `virtiofsd` |
 | Faster user networking (optional) | `passt` | `passt` | `passt` |
 | Windows downloads (optional) | `wimlib libisoburn` | `wimtools xorriso libarchive-tools` | `wimlib-utils xorriso bsdtar` |
-| OS download catalog (optional) | `quickemu` | `quickemu` | `quickemu` |
+| OS download catalog (optional) | `quickemu` | `quickemu` (Debian 13, Ubuntu 26.04; Ubuntu 24.04 has no package, see the [quickemu project](https://github.com/quickemu-project/quickemu)) | `quickemu` |
 | Download signatures (optional) | `gnupg` | `gpgv` | `gnupg2` |
 
 **Alpine and other musl distributions** are supported for building from source:

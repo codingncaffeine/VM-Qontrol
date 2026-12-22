@@ -17,6 +17,9 @@
   <developer id="io.github.codingncaffeine"><name>codingncaffeine</name></developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.0.9" date="2026-12-21">
+      <description><p>Windows 7 installs itself on hardware it has drivers for, the firmware (UEFI or BIOS) is recommended for the system being installed with the reason, an install that was started with a wrong product key or edition can be started over from its card, and saving a machine's settings no longer resets its system release.</p></description>
+    </release>
     <release version="0.0.8" date="2026-11-25">
       <description><p>Choosing an installer disc image in the New machine wizard no longer closes the app, Omarchy can be downloaded from the wizard, checked against its published checksum and Omarchy's signature, and a disc image a machine was made from can be deleted from the machine's settings or from Disks and discs, which now also lists downloaded cloud images.</p></description>
     </release>
