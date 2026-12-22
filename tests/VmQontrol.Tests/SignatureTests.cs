@@ -58,18 +58,51 @@ public sealed class SignatureTests
     }
 
     [Fact]
-    public async Task A_clear_signed_list_gives_only_its_signed_text()
+    public async Task A_clear_signed_list_gives_its_signed_text()
     {
         Assert.SkipWhen(NoGpgv, "gpgv is not installed");
-        // A line put in front of the signed block (as a damaged mirror could) must never be read as a checksum.
-        var planted = "SHA256 (Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2) = " + new string('0', 64) + "\n";
-        var bytes = System.Text.Encoding.ASCII.GetBytes(planted).Concat(await File.ReadAllBytesAsync(Fixture("fedora-CHECKSUM"), Ct)).ToArray();
-        var (check, text) = await Signatures.VerifyClearsignedAsync(Signatures.Fedora, bytes, "test", Ct);
+        var (check, text) = await Signatures.VerifyClearsignedAsync(Signatures.Fedora, await File.ReadAllBytesAsync(Fixture("fedora-CHECKSUM"), Ct), "test", Ct);
         Assert.True(check.Checked);
-        Assert.DoesNotContain(new string('0', 64), text, StringComparison.Ordinal);
         Assert.Equal("50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0", Signatures.HashFor(text!, "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"));
-        // Control: the planted line WOULD be found if the whole file were read.
-        Assert.Equal(new string('0', 64), Signatures.HashFor(System.Text.Encoding.ASCII.GetString(bytes), "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"));
+        // Only the signed text comes back: none of the frame around it.
+        Assert.DoesNotContain("BEGIN PGP", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A line put in front of the signed block, or after it (as a damaged mirror could), must never be read as a
+    /// checksum: such a list is refused whole. The control: read as plain text, the planted line would be found.
+    /// </summary>
+    [Fact]
+    public async Task A_signed_list_with_text_outside_its_signed_part_is_refused()
+    {
+        Assert.SkipWhen(NoGpgv, "gpgv is not installed");
+        var planted = "SHA256 (Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2) = " + new string('0', 64) + "\n";
+        var genuine = await File.ReadAllBytesAsync(Fixture("fedora-CHECKSUM"), Ct);
+        var before = System.Text.Encoding.ASCII.GetBytes(planted).Concat(genuine).ToArray();
+        var after = genuine.Concat(System.Text.Encoding.ASCII.GetBytes(planted)).ToArray();
+        await Assert.ThrowsAsync<DownloadFailedException>(() => Signatures.VerifyClearsignedAsync(Signatures.Fedora, before, "test", Ct));
+        await Assert.ThrowsAsync<DownloadFailedException>(() => Signatures.VerifyClearsignedAsync(Signatures.Fedora, after, "test", Ct));
+        Assert.Equal(new string('0', 64), Signatures.HashFor(System.Text.Encoding.ASCII.GetString(before), "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2"));
+    }
+
+    /// <summary>The frame is taken apart by the app itself (gpgv releases differ in what they hand back): only one whole signed text is accepted.</summary>
+    [Fact]
+    public void A_clear_signed_text_is_split_only_when_it_is_exactly_one_signed_text()
+    {
+        static byte[] B(string s) => System.Text.Encoding.ASCII.GetBytes(s);
+        const string frame = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nfirst line  \n- -dashed\n\nlast\n-----BEGIN PGP SIGNATURE-----\n\nAAAA\n=BBBB\n-----END PGP SIGNATURE-----\n";
+        var parts = Signatures.SplitClearsigned(B(frame))!.Value;
+        // Dash escapes removed, trailing blanks dropped, no line end after the last line.
+        Assert.Equal("first line\n-dashed\n\nlast", System.Text.Encoding.ASCII.GetString(parts.Content));
+        Assert.Equal("-----BEGIN PGP SIGNATURE-----\n\nAAAA\n=BBBB\n-----END PGP SIGNATURE-----\n", System.Text.Encoding.ASCII.GetString(parts.Signature));
+        // Windows line ends and blank lines around the frame change nothing.
+        Assert.Equal(parts.Content, Signatures.SplitClearsigned(B("\r\n" + frame.Replace("\n", "\r\n", StringComparison.Ordinal) + "\r\n"))!.Value.Content);
+        Assert.Null(Signatures.SplitClearsigned(B("x\n" + frame)));
+        Assert.Null(Signatures.SplitClearsigned(B(frame + "x\n")));
+        Assert.Null(Signatures.SplitClearsigned(B(frame.Replace("Hash: SHA256", "NotDashEscaped: 1", StringComparison.Ordinal))));
+        Assert.Null(Signatures.SplitClearsigned(B(frame.Replace("- -dashed", "-----BEGIN PGP SIGNED MESSAGE-----", StringComparison.Ordinal))));
+        Assert.Null(Signatures.SplitClearsigned(B(frame.Replace("-----END PGP SIGNATURE-----\n", "", StringComparison.Ordinal))));
+        Assert.Null(Signatures.SplitClearsigned(B("plain text\n")));
     }
 
     [Fact]

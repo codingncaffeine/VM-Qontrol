@@ -63,17 +63,67 @@ public static partial class Signatures
         return Judge(publisher, status, what);
     }
 
-    /// <summary>A clear-signed text (Fedora's CHECKSUM files): checked, and only the SIGNED part is returned, never text around it.</summary>
+    /// <summary>
+    /// A clear-signed text (Fedora's CHECKSUM files): checked, and only the signed text is returned. The text is taken
+    /// out of its frame here and handed to gpgv beside its signature, as apt does with its own signed lists, so what
+    /// is returned is exactly what was checked, whatever a gpgv release does with the frame (2.5.22 stopped writing
+    /// the text out). Text outside the signed part is refused.
+    /// </summary>
     public static async Task<(SignatureCheck Check, string? SignedText)> VerifyClearsignedAsync(SigningPublisher publisher, byte[] clearsigned, string what, CancellationToken ct = default)
     {
         if (FindGpgv() is not { } gpgv) return (Unchecked(publisher, what), null);
+        if (SplitClearsigned(clearsigned) is not { } parts)
+        {
+            Log.Warn($"{what}: not one clear-signed text with nothing around it; refused.");
+            throw new DownloadFailedException([$"{what} is not in the signed form {publisher.Name} publishes (there is text outside its signed part, or its signature block is damaged), so it was not used."]);
+        }
+
         using var work = new WorkFolder();
-        var input = Path.Combine(work.Path, "signed");
-        var output = Path.Combine(work.Path, "content");
-        await File.WriteAllBytesAsync(input, clearsigned, ct).ConfigureAwait(false);
-        var (status, _) = await RunAsync(gpgv, work, publisher, [input], output, ct).ConfigureAwait(false);
+        var signature = Path.Combine(work.Path, "signature");
+        var content = Path.Combine(work.Path, "content");
+        await File.WriteAllBytesAsync(signature, parts.Signature, ct).ConfigureAwait(false);
+        await File.WriteAllBytesAsync(content, parts.Content, ct).ConfigureAwait(false);
+        var (status, _) = await RunAsync(gpgv, work, publisher, [signature, content], output: null, ct).ConfigureAwait(false);
         var check = Judge(publisher, status, what);
-        return (check, await File.ReadAllTextAsync(output, ct).ConfigureAwait(false));
+        return (check, Encoding.UTF8.GetString(parts.Content) + "\n");
+    }
+
+    private const string SignedMessageHeader = "-----BEGIN PGP SIGNED MESSAGE-----";
+    private const string SignatureHeader = "-----BEGIN PGP SIGNATURE-----";
+    private const string SignatureFooter = "-----END PGP SIGNATURE-----";
+
+    /// <summary>
+    /// Takes a clear-signed text apart by OpenPGP's cleartext signature framework (RFC 9580 section 7): the text the
+    /// signature covers (dash escapes removed, trailing blanks dropped, the last line end left out, as the signature
+    /// was made over it) and the signature block. <c>null</c> unless the file is exactly one such text: nothing but
+    /// blank lines before or after it, only "Hash" lines in its header, and every line that starts with a dash escaped.
+    /// </summary>
+    internal static (byte[] Content, byte[] Signature)? SplitClearsigned(byte[] clearsigned)
+    {
+        var lines = Encoding.Latin1.GetString(clearsigned).Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var at = 0;
+        while (at < lines.Count && lines[at].Trim().Length == 0) at++;
+        if (at >= lines.Count || lines[at] != SignedMessageHeader) return null;
+        for (at++; at < lines.Count && lines[at].Length > 0; at++)
+            if (!lines[at].StartsWith("Hash:", StringComparison.Ordinal)) return null;
+        if (at >= lines.Count) return null;
+        var content = new List<string>();
+        for (at++; at < lines.Count && lines[at] != SignatureHeader; at++)
+        {
+            var line = lines[at];
+            if (line.StartsWith('-'))
+            {
+                if (!line.StartsWith("- ", StringComparison.Ordinal)) return null;
+                line = line[2..];
+            }
+
+            content.Add(line.TrimEnd(' ', '\t'));
+        }
+
+        if (at >= lines.Count) return null;
+        var end = lines.IndexOf(SignatureFooter, at);
+        if (end < 0 || lines.Skip(end + 1).Any(l => l.Trim().Length > 0)) return null;
+        return (Encoding.Latin1.GetBytes(string.Join('\n', content)), Encoding.Latin1.GetBytes(string.Join('\n', lines.Skip(at).Take(end - at + 1)) + "\n"));
     }
 
     private static SignatureCheck Unchecked(SigningPublisher publisher, string what)
