@@ -47,6 +47,7 @@ public static partial class CloudImages
         new("debian-12", "Debian 12", "http://debian.org/debian/12", "Debian's generic cloud image, the previous release"),
         new("fedora", "Fedora Cloud", "http://fedoraproject.org/fedora/unknown", "Fedora's newest Cloud Base image"),
         new("alpine", "Alpine Linux", "http://alpinelinux.org/alpinelinux/unknown", "Alpine's newest cloud image, tiny and quick"),
+        new("arch", "Arch Linux", "http://archlinux.org/archlinux/rolling", "Arch's official cloud image, a rolling release"),
     ];
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(2) };
@@ -114,6 +115,20 @@ public static partial class CloudImages
                     // Alpine signs each image itself (its .asc), checked once the image has arrived.
                     var signature = await GetBytesAsync(dir + name + ".asc", ct).ConfigureAwait(false);
                     return new(image, new Uri(dir + name), name, HashAlgorithmName.SHA512, SumsLine(await GetTextAsync(dir + name + ".sha512", ct).ConfigureAwait(false), name, alone: true), ImageSignature: signature);
+                }
+
+                case "arch":
+                {
+                    // Arch's own image builds (the arch-boxes project). The newest dated file is taken by name, so a new
+                    // build replaces the kept one; its checksum file is signed with the project's key.
+                    const string dir = "https://geo.mirror.pkgbuild.com/images/latest/";
+                    var name = Links(await GetTextAsync(dir, ct).ConfigureAwait(false)).Select(l => ArchImage().Match(l)).Where(m => m.Success)
+                        .OrderByDescending(m => m.Groups[1].Value, StringComparer.Ordinal).ThenByDescending(m => long.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture))
+                        .Select(m => m.Value).FirstOrDefault() ?? throw new DownloadFailedException(["Arch's server lists no cloud image right now. Try again later."]);
+                    var sums = await GetBytesAsync(dir + name + ".SHA256", ct).ConfigureAwait(false);
+                    var signature = await GetBytesAsync(dir + name + ".SHA256.sig", ct).ConfigureAwait(false);
+                    var check = await CheckedSumsAsync(Signatures.ArchBoxes, sums, signature, $"{image.DisplayName}'s checksum", ct).ConfigureAwait(false);
+                    return new(image, new Uri(dir + name), name, HashAlgorithmName.SHA256, SumsLine(Encoding.UTF8.GetString(sums), name), check.Checked);
                 }
 
                 default:
@@ -198,6 +213,7 @@ public static partial class CloudImages
     {
         "fedora" => "Fedora-Cloud-",
         "alpine" => "alpine-",
+        "arch" => "Arch-Linux-",
         var id => id + "-", // ubuntu-26.04-…, debian-13-…
     };
 
@@ -413,4 +429,8 @@ public static partial class CloudImages
 
     [GeneratedRegex(@"^alpine-(\d+\.\d+\.\d+)-x86_64-cloudinit-r(\d+)\.qcow2$")]
     private static partial Regex AlpineImage();
+
+    /// <summary>"Arch-Linux-x86_64-cloudimg-20261215.640028.qcow2": the build's date, then its number.</summary>
+    [GeneratedRegex(@"^Arch-Linux-x86_64-cloudimg-(\d{8})\.(\d+)\.qcow2$")]
+    private static partial Regex ArchImage();
 }

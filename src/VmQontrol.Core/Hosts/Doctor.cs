@@ -165,7 +165,7 @@ public static class Doctor
             ? new("Windows downloads (wimlib, xorriso)", CheckStatus.Ok, "Windows can be downloaded from Microsoft and made into an installer disc.")
             : new("Windows downloads (wimlib, xorriso)", CheckStatus.Optional, $"Downloading Windows needs {string.Join(" and ", windowsTools)} to turn Microsoft's file into an installer disc; your own Windows discs work without them.", InstallCommand(distro, "windows-download")));
         checks.Add(onPath("gpgv")
-            ? new("Download signatures (gpgv)", CheckStatus.Ok, "Downloads from Ubuntu, Debian, Fedora and Alpine are checked against their publishers' signatures.")
+            ? new("Download signatures (gpgv)", CheckStatus.Ok, "Downloads from Ubuntu, Debian, Fedora, Alpine and Arch are checked against their publishers' signatures.")
             : new("Download signatures (gpgv)", CheckStatus.Optional, "Downloads are still checked against their published checksums, but their publishers' signatures cannot be checked without gpgv.", InstallCommand(distro, "gpgv")));
         checks.Add(onPath("quickget")
             ? new("Download catalog (quickget)", CheckStatus.Ok, "Operating systems can be downloaded from the New Machine wizard.")

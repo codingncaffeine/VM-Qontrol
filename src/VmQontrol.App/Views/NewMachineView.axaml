@@ -70,7 +70,7 @@
             <RadioButton x:Name="SourceCloud" Classes="choice" IsChecked="{Binding IsCloud, Mode=OneWay}" Command="{Binding ChooseSourceCommand}" CommandParameter="{x:Static vm:SourceKind.Cloud}" GroupName="source">
               <StackPanel Spacing="4">
                 <TextBlock Text="Ready-made Linux" FontWeight="SemiBold" TextWrapping="Wrap" />
-                <TextBlock Text="Ubuntu, Debian, Fedora or Alpine, ready in seconds: no installer." Classes="muted" TextWrapping="Wrap" />
+                <TextBlock Text="Ubuntu, Debian, Fedora, Alpine or Arch, ready in seconds: no installer." Classes="muted" TextWrapping="Wrap" />
               </StackPanel>
             </RadioButton>
             <RadioButton x:Name="SourceLater" Classes="choice" IsChecked="{Binding IsLater, Mode=OneWay}" Command="{Binding ChooseSourceCommand}" CommandParameter="{x:Static vm:SourceKind.Later}" GroupName="source">

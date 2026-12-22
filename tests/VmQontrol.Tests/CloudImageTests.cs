@@ -15,6 +15,7 @@ public sealed class CloudImageTests
         var hex = new string('a', 64);
         Assert.Equal(hex, CloudImages.SumsLine($"{new string('b', 64)} *other.img\n{hex} *ubuntu-26.04-server-cloudimg-amd64.img\n", "ubuntu-26.04-server-cloudimg-amd64.img"));
         Assert.Equal(hex, CloudImages.SumsLine($"{hex}  debian-13-generic-amd64.qcow2\n", "debian-13-generic-amd64.qcow2"));
+        Assert.Equal(hex, CloudImages.SumsLine($"{hex}  Arch-Linux-x86_64-cloudimg-20261215.640028.qcow2\n", "Arch-Linux-x86_64-cloudimg-20261215.640028.qcow2"));
         Assert.Equal(hex, CloudImages.SumsLine($"{hex}\n", "alpine.qcow2", alone: true));
         Assert.Throws<DownloadFailedException>(() => CloudImages.SumsLine($"{hex} *other.img\n", "mine.img"));
     }
@@ -165,6 +166,7 @@ public sealed class CloudImageTests
     [Trait("Tier", "Guest")]
     [Theory]
     [InlineData("alpine")]
+    [InlineData("arch")]
     [InlineData("debian-13")]
     [InlineData("fedora")]
     [InlineData("ubuntu-26.04")]
