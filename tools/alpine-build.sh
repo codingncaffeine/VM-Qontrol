@@ -8,8 +8,10 @@ tag="${1:-latest}"
 out="scratch/alpine"
 rm -rf "$out/src"; mkdir -p "$out/src"
 git archive HEAD | tar -x -C "$out/src"
-# Uncommitted tracked changes too, so the check covers what is about to be committed.
-git diff HEAD --binary | (cd "$out/src" && git apply --allow-empty 2>/dev/null || true)
+# Uncommitted tracked changes too, so the check covers what is about to be committed. The copy sits inside this
+# repository's folder: without the ceiling git takes the patch's paths as this repository's and applies nothing.
+git diff HEAD --binary | (cd "$out/src" && GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" git apply --allow-empty) \
+    || { echo "ALPINE BUILD FAILED: the uncommitted changes could not be copied"; exit 1; }
 podman run --rm -v "$PWD/$out/src:/src:Z" -w /src "docker.io/library/alpine:$tag" sh -euc '
     apk add --no-cache -q dotnet10-sdk bash icu-libs fontconfig ttf-dejavu qemu-img gpgv > /dev/null
     echo "── $(cat /etc/alpine-release), $(dotnet --version), RID $(dotnet --info | sed -n "s/^ *RID: *//p" | head -1)"
