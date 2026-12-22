@@ -871,8 +871,10 @@
                   <StackPanel>
                     <TextBlock Text="UEFI firmware" Classes="label" />
                     <TextBlock Text="Modern systems start with UEFI. Changing it on an installed system stops it starting: it was installed for one or the other." Classes="help" />
+                    <TextBlock x:Name="FirmwareAdvice" Text="{Binding FirmwareAdvice}" Classes="help" IsVisible="{Binding FirmwareAdvice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    <TextBlock x:Name="FirmwareWarning" Text="{Binding FirmwareWarning}" Classes="help" Foreground="{DynamicResource QWarning}" IsVisible="{Binding HasFirmwareWarning}" />
                   </StackPanel>
-                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding Uefi}" />
+                  <ToggleSwitch x:Name="UefiSwitch" Grid.Column="1" IsChecked="{Binding Uefi}" AutomationProperties.Name="UEFI firmware" />
                 </Grid>
               </Border>
               <Border Classes="row" IsEnabled="{Binding Uefi}">

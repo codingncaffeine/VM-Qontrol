@@ -42,6 +42,70 @@ public sealed partial class MachineViewModel
     [RelayCommand]
     private void DismissEasyInstallOffer() => EasyInstallOfferDismissed = true;
 
+    /// <summary>The installation has not finished and can be started again with different answers (MachineFactory.CanRestartEasyInstall).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowChangeAnswers))]
+    private bool _canChangeAnswers;
+
+    /// <summary>"Change answers…" on the install card: for a wrong product key, edition, name or password noticed after the start.</summary>
+    public bool ShowChangeAnswers => CanChangeAnswers && !IsSuspended && Install.Stage is InstallStage.NotStarted or InstallStage.Installing;
+
+    [RelayCommand]
+    private void ChangeAnswers() => _shell.ChangeEasyInstallAnswers(this);
+
+    /// <summary>
+    /// "It has finished" on the install card, once the install has been going for a while: the card hears "installed"
+    /// from the guest itself, and a guest that never says it must not leave the card wrong for good.
+    /// </summary>
+    public bool ShowMarkInstalled => Install.Stage == InstallStage.Installing && Install.Started is { } started && DateTimeOffset.Now - started > TimeSpan.FromMinutes(5);
+
+    [RelayCommand]
+    private async Task MarkInstalledAsync()
+    {
+        var dir = Entry.Directory;
+        try
+        {
+            await Task.Run(() => InstallSignal.MarkFinished(dir, DateTimeOffset.Now)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"{Name}: could not note the install as finished ({ex.Message}).");
+        }
+
+        await RefreshInstallAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Turns the machine off at once and waits until its page knows it is off; <c>true</c> when it is. For starting an
+    /// installation over: Setup has nothing to save, and the disk it wrote is erased next.
+    /// </summary>
+    internal async Task<bool> PowerOffAndWaitAsync()
+    {
+        var watcher = await Ui.InvokeAsync(() => _watcher).ConfigureAwait(false);
+        if (watcher?.Machine is { } running)
+        {
+            try
+            {
+                await Task.Run(() => MachineRunner.PowerOffAsync(running, CancellationToken.None)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is QmpException or IOException or System.Net.Sockets.SocketException)
+            {
+                Log.Warn($"{Name}: power off before starting the installation over failed ({ex.Message}).");
+            }
+
+            if (await Task.WhenAny(watcher.Exited, Task.Delay(TimeSpan.FromSeconds(20))).ConfigureAwait(false) != watcher.Exited) return false;
+        }
+
+        // The page hears of the exit on the UI thread; Power on is allowed again only after that.
+        for (var i = 0; i < 100; i++)
+        {
+            if (await Ui.InvokeAsync(() => IsOff).ConfigureAwait(false)) return true;
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
     public bool InstallWorking => Install.Stage == InstallStage.Installing && IsActive;
 
     public bool InstallWaiting => Install.Stage == InstallStage.Installing && !IsActive;
@@ -115,6 +179,7 @@ public sealed partial class MachineViewModel
                  {
                      nameof(ShowInstallCard), nameof(InstallWorking), nameof(InstallWaiting), nameof(InstallFinished), nameof(InstallNotStarted),
                      nameof(ShowEasyInstallOffer), nameof(InstallTitle), nameof(InstallBody), nameof(InstallTime), nameof(HasInstallTime), nameof(ShowLeanNote), nameof(LibraryLabel),
+                     nameof(ShowChangeAnswers), nameof(ShowMarkInstalled),
                  })
             OnPropertyChanged(name);
     }
@@ -126,9 +191,10 @@ public sealed partial class MachineViewModel
         var dir = Entry.Directory;
         InstallProgress progress;
         bool offer;
+        bool startOver;
         try
         {
-            (progress, offer) = await Task.Run(() => (InstallSignal.Read(machine, dir), MachineFactory.CanAddEasyInstall(machine, dir))).ConfigureAwait(false);
+            (progress, offer, startOver) = await Task.Run(() => (InstallSignal.Read(machine, dir), MachineFactory.CanAddEasyInstall(machine, dir), MachineFactory.CanRestartEasyInstall(machine, dir))).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -139,6 +205,7 @@ public sealed partial class MachineViewModel
         Ui.Post(() =>
         {
             CanAddEasyInstall = offer;
+            CanChangeAnswers = startOver;
             if (Install == progress) NotifyInstall();
             else Install = progress;
         });

@@ -43,6 +43,13 @@ public sealed record NewMachineRequest
     public LinuxInstallChoices? LinuxEasyInstall { get; init; }
 
     public string Notes { get; init; } = "";
+
+    /// <summary>
+    /// Easy Install for a machine that exists: also change its firmware to <see cref="Firmware"/> and
+    /// <see cref="SecureBoot"/>. Asked for when the firmware it has cannot start the system being installed (a Windows 7
+    /// machine made on UEFI); its disk is still empty, so nothing depends on the old choice.
+    /// </summary>
+    public bool AdoptFirmware { get; init; }
 }
 
 /// <summary>Makes a new machine's folder from the wizard's choices.</summary>
@@ -61,13 +68,17 @@ public static class MachineFactory
     /// <summary>Creates the folder, vm.json and any answer-file disc; the disk itself is made at first power on.</summary>
     public static (MachineConfig Machine, string Directory) Create(NewMachineRequest r)
     {
+        RefuseUnanswerable(r);
         var dir = FolderFor(r.LibraryRoot, r.Name);
         Directory.CreateDirectory(dir);
         var windows = r.Guest.Os is "windows" or "windows-server";
-        var drivers = windows && r.DriversIso is not null;
+        var devices = GuestHardware.Devices(r.Guest);
+        // A Windows older than 10 cannot load today's VirtIO drivers during Setup, so the driver disc stays out and the
+        // machine is made of parts that Windows carries drivers for.
+        var drivers = windows && r.DriversIso is not null && !devices.InboxDevicesOnly;
         var media = new List<MediaConfig>();
         if (r.InstallerIso is { } iso) media.Add(new MediaConfig { Role = MediaRole.Installer, File = iso, Connect = Connect.UntilInstalled });
-        if (r.DriversIso is { } d && windows) media.Add(new MediaConfig { Role = MediaRole.Drivers, File = d });
+        if (r.DriversIso is { } d && drivers) media.Add(new MediaConfig { Role = MediaRole.Drivers, File = d });
         var answer = WriteAnswers(r, dir, drivers);
         media.AddRange(answer.Media);
 
@@ -83,7 +94,7 @@ public static class MachineFactory
             Tpm = r.Tpm,
             // Without the VirtIO drivers Windows Setup cannot see a VirtIO disk or network: use the ones it knows.
             Disks = [new DiskConfig { File = "disk0.qcow2", SizeGiB = r.DiskGiB, Bus = windows && !drivers ? DiskBus.Sata : DiskBus.Auto }],
-            Nics = [new NicConfig { Model = windows && !drivers ? "e1000" : null }],
+            Nics = [new NicConfig { Model = windows && !drivers ? devices.NetworkModel : null }],
             Media = media,
             EasyInstall = answer.EasyInstall,
         };
@@ -110,9 +121,12 @@ public static class MachineFactory
     /// </summary>
     public static MachineConfig AddEasyInstall(MachineConfig m, string dir, NewMachineRequest r)
     {
+        RefuseUnanswerable(r);
         var windows = r.Guest.Os is "windows" or "windows-server";
-        var drivers = windows && (r.DriversIso is not null || m.Media.Any(x => x.Role == MediaRole.Drivers));
-        var answer = WriteAnswers(r with { Firmware = m.Firmware.Kind }, dir, drivers);
+        var devices = GuestHardware.Devices(r.Guest);
+        var drivers = windows && !devices.InboxDevicesOnly && (r.DriversIso is not null || m.Media.Any(x => x.Role == MediaRole.Drivers));
+        var firmware = r.AdoptFirmware ? m.Firmware with { Kind = r.Firmware, SecureBoot = r.Firmware == FirmwareKind.Uefi && r.SecureBoot } : m.Firmware;
+        var answer = WriteAnswers(r with { Firmware = firmware.Kind }, dir, drivers);
         if (answer.EasyInstall is null) throw new InvalidOperationException("Easy Install was not asked for, or does not know this disc's installer.");
         var media = m.Media.Where(x => x.Role is not MediaRole.Unattended).ToList();
         if (r.InstallerIso is { } iso)
@@ -121,7 +135,8 @@ public static class MachineFactory
             media.Insert(0, new MediaConfig { Role = MediaRole.Installer, File = iso, Connect = Connect.UntilInstalled });
         }
 
-        if (r.DriversIso is { } d && windows && !media.Any(x => x.Role == MediaRole.Drivers)) media.Add(new MediaConfig { Role = MediaRole.Drivers, File = d });
+        if (devices.InboxDevicesOnly) media.RemoveAll(x => x.Role == MediaRole.Drivers);
+        if (r.DriversIso is { } d && drivers && !media.Any(x => x.Role == MediaRole.Drivers)) media.Add(new MediaConfig { Role = MediaRole.Drivers, File = d });
         media.AddRange(answer.Media);
         var machine = m with
         {
@@ -129,14 +144,50 @@ public static class MachineFactory
             KernelBoot = answer.KernelBoot,
             Media = media,
             EasyInstall = answer.EasyInstall,
+            Firmware = firmware,
             // Setup must see the disk and network without VirtIO drivers (as Create does).
             Disks = windows && !drivers ? [.. m.Disks.Select((x, i) => i == 0 && x.Bus == DiskBus.Auto ? x with { Bus = DiskBus.Sata } : x)] : m.Disks,
-            Nics = windows && !drivers ? [.. m.Nics.Select((n, i) => i == 0 && n.Model is null ? n with { Model = "e1000" } : n)] : m.Nics,
+            Nics = windows && !drivers ? [.. m.Nics.Select((n, i) => i == 0 && n.Model is null ? n with { Model = devices.NetworkModel } : n)] : m.Nics,
         };
         // A signal from an earlier, abandoned attempt would date this install wrongly.
         File.Delete(Path.Combine(dir, InstallSignal.FileName));
         MachineStore.Save(machine, Path.Combine(dir, MachineStore.FileName));
         return machine;
+    }
+
+    /// <summary>Before anything is written: Easy Install is not set up for a Windows whose Setup reads no answer file of ours.</summary>
+    private static void RefuseUnanswerable(NewMachineRequest r)
+    {
+        if (r.WindowsEasyInstall is not null && r.Guest.Os is "windows" or "windows-server" && !GuestHardware.Devices(r.Guest).EasyInstall)
+            throw new InvalidOperationException("Easy Install answers Windows 7 and newer; this Windows is older, and its Setup is answered by hand.");
+    }
+
+    /// <summary>
+    /// Whether an Easy Install that has not finished can be started again with different answers (a wrong product key,
+    /// edition, name or password): the machine was made with Easy Install, its guest has not said it finished, its
+    /// installer disc is still there, and its system disk is its own (not layered on another machine's).
+    /// </summary>
+    public static bool CanRestartEasyInstall(MachineConfig m, string dir)
+    {
+        if (m.IsTemplate || m.EasyInstall is null || m.Disks.Count == 0) return false;
+        if (InstallSignal.Read(m, dir).Stage is not (InstallStage.NotStarted or InstallStage.Installing)) return false;
+        if (DiskState.BackingFile(Path.Combine(dir, m.Disks[0].File)) is not null) return false;
+        return m.Media.FirstOrDefault(x => x.Role == MediaRole.Installer) is { } installer && File.Exists(Path.Combine(dir, installer.File));
+    }
+
+    /// <summary>
+    /// Starts an unfinished Easy Install again from the beginning with new answers. The machine must be off. What the
+    /// abandoned attempt wrote goes: the system disk (made again, empty, at the next power on), the firmware's saved
+    /// settings (its boot entries point into the erased disk) and the old answers; hardware, name and folder stay.
+    /// </summary>
+    public static MachineConfig RestartEasyInstall(MachineConfig m, string dir, NewMachineRequest r)
+    {
+        if (!CanRestartEasyInstall(m, dir)) throw new InvalidOperationException("This machine's installation cannot be started again: it has finished, or its installer disc is gone.");
+        RefuseUnanswerable(r);
+        File.Delete(Path.Combine(dir, m.Disks[0].File));
+        File.Delete(Path.Combine(dir, m.Firmware.VarsFile));
+        var cleared = m with { EasyInstall = null, KernelBoot = null, Media = [.. m.Media.Where(x => x.Role != MediaRole.Unattended)] };
+        return AddEasyInstall(cleared, dir, r);
     }
 
     private sealed record Answers(List<MediaConfig> Media, KernelBootConfig? KernelBoot, string? Account, EasyInstallConfig? EasyInstall);
@@ -145,14 +196,21 @@ public static class MachineFactory
     private static Answers WriteAnswers(NewMachineRequest r, string dir, bool drivers)
     {
         var windows = r.Guest.Os is "windows" or "windows-server";
-        if (r.WindowsEasyInstall is { } choices && windows)
+        if (r.WindowsEasyInstall is { } asked && windows)
         {
-            var xml = WindowsAnswerFile.Build(choices with { VirtioDrivers = drivers, Uefi = r.Firmware == FirmwareKind.Uefi }, r.Guest.Release);
+            var devices = GuestHardware.Devices(r.Guest);
+            var choices = asked with { VirtioDrivers = drivers, Uefi = r.Firmware == FirmwareKind.Uefi, Lean = asked.Lean && devices.Lean };
+            var xml = WindowsAnswerFile.Build(choices, r.Guest);
             var files = new Dictionary<string, byte[]> { ["autounattend.xml"] = Encoding.UTF8.GetBytes(xml) };
             if (choices.Lean) files[WindowsLean.ScriptName] = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(WindowsLean.Script().ReplaceLineEndings("\r\n"))).ToArray();
             IsoWriter.Write(Path.Combine(dir, "unattended.iso"), "UNATTEND", files);
             return new([new MediaConfig { Role = MediaRole.Unattended, File = "unattended.iso", Connect = Connect.UntilInstalled }], null, null,
-                new EasyInstallConfig { System = choices.EditionName.Length > 0 ? choices.EditionName : $"Windows {r.Guest.Release}".Trim(), UserName = choices.UserName, Lean = choices.Lean });
+                new EasyInstallConfig
+                {
+                    System = choices.EditionDisplayName.Length > 0 ? choices.EditionDisplayName : choices.EditionName.Length > 0 ? choices.EditionName : $"Windows {r.Guest.Release}".Trim(),
+                    UserName = choices.UserName,
+                    Lean = choices.Lean,
+                });
         }
 
         if (r.LinuxEasyInstall is { } linux && r.InstallerIso is { } linuxIso && !windows)

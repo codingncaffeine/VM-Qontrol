@@ -70,29 +70,75 @@ public sealed partial class NewMachineViewModel : ObservableObject
     /// Easy Install for a machine that exists (its disk still empty): the same disc and Easy Install pages, then
     /// <see cref="MachineFactory.AddEasyInstall"/> instead of a new machine. Name, folder and hardware are the machine's own.
     /// </summary>
-    public NewMachineViewModel(ShellViewModel shell, MachineConfig machine, string directory)
+    /// <remarks>
+    /// With <c>startOver</c> the machine is part way through an Easy Install (or about to start one): these pages change
+    /// its answers and the installation begins again (<see cref="MachineFactory.RestartEasyInstall"/>).
+    /// </remarks>
+    public NewMachineViewModel(ShellViewModel shell, MachineConfig machine, string directory, bool startOver = false)
         : this(shell)
     {
         _existing = (machine, directory);
+        StartOver = startOver;
         // Asked from the machine's own install card: installing now is the point, whatever new machines do.
         PowerOnAfter = true;
         Name = machine.Name;
         LibraryRoot = Path.GetDirectoryName(directory) ?? LibraryRoot;
+        if (startOver)
+        {
+            if (machine.EasyInstall?.UserName is { Length: > 0 } user) UserName = user;
+            _entered = ReadEnteredAnswers(machine, directory);
+            if (_entered is { } e)
+            {
+                UserName = e.UserName;
+                Password = e.Password;
+                if (e.Locale.Length > 0) Locale = e.Locale;
+                if (e.TimeZone.Length > 0) TimeZone = e.TimeZone;
+            }
+        }
+
         if (machine.Media.FirstOrDefault(x => x.Role == MediaRole.Installer) is { } installer)
             _ = UseIsoAsync(Path.Combine(directory, installer.File));
     }
 
     private readonly (MachineConfig Machine, string Directory)? _existing;
 
+    /// <summary>What the machine's present answer disc was given, to start the pages on (Windows; a Linux password is kept hashed).</summary>
+    private readonly WindowsAnswerFile.Entered? _entered;
+
+    /// <summary>The answer disc is small and beside the machine: read here so the pages open already filled in.</summary>
+    private static WindowsAnswerFile.Entered? ReadEnteredAnswers(MachineConfig machine, string directory)
+    {
+        if (machine.Guest.Os is not ("windows" or "windows-server")) return null;
+        if (machine.Media.FirstOrDefault(x => x.Role == MediaRole.Unattended) is not { } answers) return null;
+        try
+        {
+            using var disc = IsoFiles.Open(Path.Combine(directory, answers.File));
+            return disc?.Read("autounattend.xml", 1024 * 1024) is { } xml ? WindowsAnswerFile.Read(global::System.Text.Encoding.UTF8.GetString(xml).TrimStart('\uFEFF')) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public bool ForExisting => _existing is not null;
 
-    public string PowerOnAfterText => ForExisting ? "Power the machine on now and let it install" : "Power on the machine when it is created";
+    /// <summary>Changing the answers of an installation that has not finished.</summary>
+    public bool StartOver { get; }
+
+    public string StartOverNote => "On the last page the machine is turned off, what Setup has installed so far is erased, and the installation starts again from the beginning. Until then nothing changes.";
+
+    public string PowerOnAfterText => StartOver ? "Power the machine on and install again" : ForExisting ? "Power the machine on now and let it install" : "Power on the machine when it is created";
+
+    public string SummaryTitle => StartOver ? "Ready to start over" : ForExisting ? "Ready to set up" : "Ready to create";
 
     public string Step0Title => ForExisting ? "The installer disc" : "How will you install the operating system?";
 
-    public string WizardTitle => _existing is { } e ? $"Easy Install for {e.Machine.Name}" : "New virtual machine";
+    public string WizardTitle => _existing is { } e ? StartOver ? $"Change the answers for {e.Machine.Name}" : $"Easy Install for {e.Machine.Name}" : "New virtual machine";
 
-    public string WizardSubtitle => ForExisting
+    public string WizardSubtitle => StartOver
+        ? "Correct what was entered: the product key, the edition, the name or the password. The machine's hardware and folder stay as they are."
+        : ForExisting
         ? "VM Qontrol answers the installer's questions from what you enter here. The machine's disk, hardware and folder stay as they are."
         : "Each step starts on the recommended answer. Change only what you want to.";
 
@@ -110,6 +156,10 @@ public sealed partial class NewMachineViewModel : ObservableObject
             [
                 new("Windows 11", "windows", "11"),
                 new("Windows 10", "windows", "10"),
+                new("Windows 8.1", "windows", "8.1"),
+                new("Windows 7", "windows", "7"),
+                new("Windows Vista", "windows", "vista"),
+                new("Windows XP", "windows", "xp"),
                 new("Windows Server", "windows-server", ""),
                 new("Linux (modern)", "linux", ""),
                 new("Linux (older than 2010)", "linux_old", ""),
@@ -137,7 +187,7 @@ public sealed partial class NewMachineViewModel : ObservableObject
 
     public bool IsLast => Step == StepTitles.Length - 1;
 
-    public string NextText => IsLast && ForExisting ? "Set up Easy Install" : IsLast ? (Source is SourceKind.Download or SourceKind.Cloud ? "Download and create" : "Create machine") : "Continue";
+    public string NextText => IsLast && StartOver ? "Start over with these answers" : IsLast && ForExisting ? "Set up Easy Install" : IsLast ? (Source is SourceKind.Download or SourceKind.Cloud ? "Download and create" : "Create machine") : "Continue";
 
     /// <summary>A machine made from a template takes its system and hardware from it: only the name and the kind of copy are asked.</summary>
     private bool Skipped(int step) => step switch
@@ -287,7 +337,36 @@ public sealed partial class NewMachineViewModel : ObservableObject
 
     public bool HasEditions => Editions.Count > 1;
 
-    partial void OnEditionsChanged(IReadOnlyList<WindowsEdition> value) => OnPropertyChanged(nameof(HasEditions));
+    partial void OnEditionsChanged(IReadOnlyList<WindowsEdition> value)
+    {
+        OnPropertyChanged(nameof(HasEditions));
+        OnPropertyChanged(nameof(EditionNote));
+    }
+
+    /// <summary>What the chosen Windows disc itself says (its architecture, the edition it was made for, its default keys); <c>null</c> for any other source.</summary>
+    private WindowsMediaInfo? _windowsDisc;
+
+    /// <summary>Why the edition list starts where it does.</summary>
+    public string EditionNote => _windowsDisc is { DefaultEditionId.Length: > 0 } disc && disc.DefaultEdition is { } made && made.EditionId.Equals(disc.DefaultEditionId, StringComparison.OrdinalIgnoreCase)
+        ? Edition is null || Edition.Index == made.Index
+            ? $"This is a {made.DisplayName} disc, so that edition is chosen; the disc holds the others too. Your license key decides which one you may activate."
+            : $"This is a {made.DisplayName} disc, and {Edition.DisplayName} is chosen in its place. A product key you enter must be for the edition chosen here."
+        : "The disc holds several editions; Pro is chosen because it suits most people. Your license key decides which one you may activate.";
+
+    /// <summary>What this system's Setup can use (<see cref="GuestHardware.Devices"/>).</summary>
+    private GuestDevices Devices => GuestHardware.Devices(Guest);
+
+    /// <summary>The VirtIO guest tools can be installed with Windows (Windows 10 and newer).</summary>
+    public bool GuestToolsOffered => IsWindowsEasy && Devices.GuestToolsInstaller;
+
+    /// <summary>Shown in place of the guest tools switch for a Windows whose Setup cannot use them.</summary>
+    public bool StandardPartsNoteShown => IsWindowsEasy && !Devices.GuestToolsInstaller;
+
+    public string StandardPartsNote => $"{GuestLabel} is given a SATA disk and an Intel network adapter, which it has its own drivers for, so Setup sees both from the first screen. "
+        + "The VirtIO drivers and guest tools are made for Windows 10 and newer and are left out.";
+
+    /// <summary>Lean Windows applies (Windows 10 and 11).</summary>
+    public bool LeanOffered => IsWindowsEasy && Devices.Lean;
 
     // Download catalog
     public ObservableCollection<CatalogSystem> Systems { get; } = [];
@@ -324,7 +403,10 @@ public sealed partial class NewMachineViewModel : ObservableObject
     // ── System
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsWindows), nameof(GuestLabel), nameof(IsWindowsEasy), nameof(IsLinuxEasy), nameof(EasyInstallTitle),
-        nameof(EasyInstallExplain), nameof(PasswordRequired), nameof(PasswordNote), nameof(NeedsOwnKey), nameof(KeyNote))]
+        nameof(EasyInstallExplain), nameof(PasswordRequired), nameof(PasswordNote), nameof(NeedsOwnKey), nameof(KeyNote),
+        nameof(GuestToolsOffered), nameof(StandardPartsNoteShown), nameof(StandardPartsNote), nameof(LeanOffered), nameof(EasyInstallPossible), nameof(EasyInstallShown),
+        nameof(ExistingNote), nameof(EasyInstallUnavailableNote), nameof(Steps))]
+    [NotifyCanExecuteChangedFor(nameof(NextCommand))]
     private GuestConfig _guest = new();
 
     [ObservableProperty]
@@ -351,8 +433,13 @@ public sealed partial class NewMachineViewModel : ObservableObject
 
     public bool EasyInstallShown => EasyInstallPossible && (EasyInstall || IsCloud);
 
-    public bool EasyInstallPossible => IsCloud || (Source == SourceKind.Disc && IsoPath is not null && (IsWindows || LinuxInstallerFound != LinuxInstaller.None))
+    public bool EasyInstallPossible => IsCloud || (Source == SourceKind.Disc && IsoPath is not null && ((IsWindows && Devices.EasyInstall) || LinuxInstallerFound != LinuxInstaller.None))
                                        || (IsMicrosoftWindows && Editions.Count > 0);
+
+    /// <summary>On the system page, for a Windows disc older than Easy Install knows.</summary>
+    public string EasyInstallUnavailableNote => Source == SourceKind.Disc && IsoPath is not null && IsWindows && !Devices.EasyInstall
+        ? $"Easy Install answers Windows 7 and newer. {GuestLabel} is older, so you answer its Setup yourself; the machine is still made of parts it has drivers for."
+        : "";
 
     /// <summary>The Linux installer on the disc, when Easy Install knows it.</summary>
     [ObservableProperty]
@@ -406,15 +493,23 @@ public sealed partial class NewMachineViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(NextCommand))]
     private string _productKey = "";
 
+    /// <summary>The disc's own default key for the chosen edition, for a Windows older than 10 (which has no published setup keys).</summary>
+    private string DiscKey => IsWindows && Devices.InboxDevicesOnly ? _windowsDisc?.DiscKeyFor(Edition?.EditionId ?? "") ?? "" : "";
+
+    /// <summary>The key Easy Install uses for the chosen edition when the person enters none (a published setup key, else the disc's own).</summary>
+    private string AutomaticKey() => WindowsSetupKeys.For(Edition?.Name ?? "", ConsumerDisc) ?? DiscKey;
+
     /// <summary>Home editions have no published setup key: Easy Install needs the person's own.</summary>
-    public bool NeedsOwnKey => EasyInstallShown && IsWindows && ProductKey.Trim().Length == 0 && WindowsSetupKeys.For(Edition?.Name ?? "", ConsumerDisc) is null;
+    public bool NeedsOwnKey => EasyInstallShown && IsWindows && ProductKey.Trim().Length == 0 && WindowsSetupKeys.For(Edition?.Name ?? "", ConsumerDisc) is null && DiscKey.Length == 0;
 
     /// <summary>A consumer disc (Home, Pro…) takes retail setup keys; a volume-license disc takes KMS client setup keys.</summary>
     public bool ConsumerDisc => IsMicrosoftWindows ? MicrosoftEdition?.File.Business != true : !Editions.Any(e => e.Name.Contains("Enterprise", StringComparison.OrdinalIgnoreCase)) || Editions.Any(e => e.Name.Contains("Home", StringComparison.OrdinalIgnoreCase));
 
     public string KeyNote => NeedsOwnKey
         ? $"{Edition?.DisplayName ?? "This edition"} needs your product key to install without questions. Enter it here, or choose a Pro edition on the first page."
-        : "Leave empty to install now and activate later with your own license.";
+        : DiscKey.Length > 0
+            ? "Leave empty to install now with the disc's own setup key and activate later with your license. A key you enter must be for the edition chosen on the first page."
+            : "Leave empty to install now and activate later with your own license.";
 
     [ObservableProperty]
     private string _locale;
@@ -478,7 +573,7 @@ public sealed partial class NewMachineViewModel : ObservableObject
     /// <summary>Before making the machine: the driver disc to use (chosen, found or downloaded), or <c>false</c> when the download failed or was stopped.</summary>
     private async Task<bool> ResolveDriversAsync()
     {
-        if (!(EasyInstallShown && IsWindows && InstallDrivers) || DriversIso is not null) return true;
+        if (!(EasyInstallShown && IsWindows && InstallDrivers && Devices.GuestToolsInstaller) || DriversIso is not null) return true;
         var progress = new Progress<DownloadProgress>(p => Ui.Post(() =>
         {
             ProgressKnown = p.ExpectedBytes is > 0;
@@ -648,7 +743,8 @@ public sealed partial class NewMachineViewModel : ObservableObject
             if (WindowsMedia.Inspect(path) is { } w)
             {
                 var g = new GuestConfig { Os = w.Server ? "windows-server" : "windows", Release = w.Release };
-                return new DiscDetection(false, g, $"{w.Description}, with {w.Editions.Count} edition{(w.Editions.Count == 1 ? "" : "s")}.", w.Editions, $"Windows {w.Release}");
+                var bits = w.Architecture.Contains("86", StringComparison.Ordinal) && !w.Architecture.Contains("64", StringComparison.Ordinal) ? ", 32-bit" : "";
+                return new DiscDetection(false, g, $"{w.Description}{bits}, with {w.Editions.Count} edition{(w.Editions.Count == 1 ? "" : "s")}.", w.Editions, $"Windows {(w.Server ? "Server " : "")}{w.ReleaseName}") { Windows = w };
             }
 
             var db = _osinfo ?? OsInfoDb.LoadInstalled();
@@ -673,8 +769,17 @@ public sealed partial class NewMachineViewModel : ObservableObject
             Detecting = false;
             IsoProblem = result.Problem;
             IsoSummary = result.Text;
+            _windowsDisc = result.Windows;
             Editions = result.Editions;
-            Edition = result.Editions.FirstOrDefault(e => e.DisplayName.EndsWith(" Pro", StringComparison.Ordinal)) ?? result.Editions.FirstOrDefault();
+            Edition = result.Windows?.DefaultEdition ?? result.Editions.FirstOrDefault(e => e.DisplayName.EndsWith(" Pro", StringComparison.Ordinal)) ?? result.Editions.FirstOrDefault();
+            // Changing answers: the pages start on what was entered, so only the wrong one needs touching.
+            if (_entered is { } entered && _windowsDisc is not null)
+            {
+                Edition = result.Editions.FirstOrDefault(e => e.Index == entered.EditionIndex) ?? Edition;
+                ProductKey = entered.Key.Length > 0 && !entered.Key.Equals(AutomaticKey(), StringComparison.OrdinalIgnoreCase) ? entered.Key : "";
+            }
+
+            OnPropertyChanged(nameof(EditionNote));
             if (result.Guest is { } g) Detected(g, result.Text);
             LinuxInstallerFound = result.Linux;
             OnPropertyChanged(nameof(ExistingNote));
@@ -699,6 +804,7 @@ public sealed partial class NewMachineViewModel : ObservableObject
         if (IsMicrosoftWindows) UpdateWindowsDownloadNote();
         OnPropertyChanged(nameof(NeedsOwnKey));
         OnPropertyChanged(nameof(KeyNote));
+        OnPropertyChanged(nameof(EditionNote));
         if (value is not null && (Name.StartsWith("Windows", StringComparison.Ordinal) || Name == "New machine")) Name = value.DisplayName;
     }
 
@@ -849,15 +955,45 @@ public sealed partial class NewMachineViewModel : ObservableObject
         DiskGb = r.DiskGiB.Value;
         DiskMinimumGb = r.DiskGiB.Minimum;
         DiskReason = r.DiskGiB.Reason;
-        var modern = Guest.Os is "windows" or "windows-server" or "linux" or "macos" or "freebsd";
-        Uefi = modern || Guest.Os == "macos";
-        Tpm = Guest.Os == "windows" && Guest.Release == "11";
-        SecureBoot = Recommendations.SecureBoot(Guest, _host);
-        FirmwareReason = Tpm
-            ? SecureBoot
-                ? "Windows 11 requires UEFI firmware with Secure Boot and a TPM; all three are set. Setup on current Windows 11 discs stops without Secure Boot."
-                : "Windows 11 requires UEFI firmware, Secure Boot and a TPM. This computer has no Secure Boot firmware build, so current Windows 11 discs may refuse to install; the doctor names the package that adds it."
-            : Uefi ? "UEFI is the modern firmware every current system expects." : "This system starts with the classic BIOS firmware.";
+        // The firmware this system installs on, on this computer (GuestHardware): the person may still choose the other.
+        _firmwareAdvice = GuestHardware.Firmware(Guest, _host, GuestLabel, Source == SourceKind.Disc ? _windowsDisc?.Architecture : null);
+        Uefi = _firmwareAdvice.Kind == FirmwareKind.Uefi;
+        Tpm = _firmwareAdvice.Tpm;
+        SecureBoot = _firmwareAdvice.SecureBoot;
+        FirmwareReason = _firmwareAdvice.Reason;
+        OnPropertyChanged(nameof(UefiLabel));
+        OnPropertyChanged(nameof(BiosLabel));
+        OnPropertyChanged(nameof(FirmwareWarning));
+        OnPropertyChanged(nameof(HasFirmwareWarning));
+    }
+
+    private FirmwareAdvice? _firmwareAdvice;
+
+    /// <summary>The classic firmware; the other half of <see cref="Uefi"/> for the two-way choice.</summary>
+    public bool Bios
+    {
+        get => !Uefi;
+        set
+        {
+            if (value) Uefi = false;
+        }
+    }
+
+    public string UefiLabel => _firmwareAdvice?.Kind == FirmwareKind.Uefi ? "UEFI (recommended)" : "UEFI";
+
+    public string BiosLabel => _firmwareAdvice?.Kind == FirmwareKind.Bios ? "BIOS (recommended)" : "BIOS";
+
+    /// <summary>What goes wrong with the firmware chosen against the recommendation, when something does.</summary>
+    public string FirmwareWarning => _firmwareAdvice?.ProblemWith(Uefi ? FirmwareKind.Uefi : FirmwareKind.Bios) ?? "";
+
+    public bool HasFirmwareWarning => FirmwareWarning.Length > 0;
+
+    partial void OnUefiChanged(bool value)
+    {
+        if (!value) SecureBoot = false;
+        OnPropertyChanged(nameof(Bios));
+        OnPropertyChanged(nameof(FirmwareWarning));
+        OnPropertyChanged(nameof(HasFirmwareWarning));
     }
 
     // ── Create
@@ -1048,13 +1184,14 @@ public sealed partial class NewMachineViewModel : ObservableObject
         LibraryRoot = LibraryRoot,
         Guest = Guest,
         InstallerIso = Source == SourceKind.Disc ? IsoPath : null,
-        DriversIso = IsWindows && EasyInstallShown && !InstallDrivers ? null : DriversIso,
+        DriversIso = IsWindows && (!Devices.GuestToolsInstaller || (EasyInstallShown && !InstallDrivers)) ? null : DriversIso,
         DiskGiB = (long)DiskGb,
         MemoryMiB = (long)(MemoryGb * 1024),
         Cores = (int)Cores,
         Firmware = Uefi ? FirmwareKind.Uefi : FirmwareKind.Bios,
         SecureBoot = SecureBoot,
         Tpm = Tpm,
+        AdoptFirmware = FirmwareFix.Length > 0,
         SystemName = Guest.Os == "linux" ? null : GuestLabel,
         LinuxEasyInstall = EasyInstallShown && IsLinuxEasy
             ? new LinuxInstallChoices
@@ -1074,23 +1211,38 @@ public sealed partial class NewMachineViewModel : ObservableObject
                 ComputerName = WindowsAnswerFile.ComputerName(Name),
                 EditionIndex = Edition?.Index ?? 1,
                 EditionName = Edition?.Name ?? "",
+                EditionDisplayName = Edition?.DisplayName ?? "",
+                DiscKey = DiscKey,
+                Architecture = Source == SourceKind.Disc && _windowsDisc?.Architecture is { Length: > 0 } arch ? arch : "amd64",
                 ConsumerDisc = ConsumerDisc,
                 ProductKey = ProductKey.Trim(),
                 Locale = Locale,
                 TimeZone = TimeZone,
-                Lean = LeanWindows,
+                Lean = LeanWindows && Devices.Lean,
             }
             : null,
     };
 
+    /// <summary>
+    /// For a machine that exists: what its firmware is changed to and why, when the firmware it has cannot start the
+    /// system being installed (its disk is empty, so nothing depends on the old one); empty when it is fine.
+    /// </summary>
+    public string FirmwareFix => _existing is { } e && _firmwareAdvice is { } advice && advice.ProblemWith(e.Machine.Firmware.Kind) is { } problem
+        ? $"Changed to {(advice.Kind == FirmwareKind.Uefi ? "UEFI" : "BIOS")}. {problem}"
+        : "";
+
     private async Task AddEasyInstallAsync(MachineConfig machine, string directory)
     {
         var request = BuildRequest();
-        Ui.Post(() => ProgressText = "Writing the answer disc…");
+        Ui.Post(() => ProgressText = StartOver ? "Stopping the machine and writing the new answers…" : "Writing the answer disc…");
         try
         {
-            var updated = await Task.Run(() => MachineFactory.AddEasyInstall(machine, directory, request)).ConfigureAwait(false);
-            VmQontrol.Core.Log.Info($"{machine.Name}: Easy Install set up ({updated.EasyInstall?.System}).");
+            if (StartOver && !await _shell.PowerOffForStartOverAsync(directory).ConfigureAwait(false))
+                throw new InvalidOperationException("The machine did not turn off. Power it off from its page, then change the answers again.");
+            var updated = await Task.Run(() => StartOver ? MachineFactory.RestartEasyInstall(machine, directory, request) : MachineFactory.AddEasyInstall(machine, directory, request)).ConfigureAwait(false);
+            VmQontrol.Core.Log.Info(StartOver
+                ? $"{machine.Name}: installation started over with new answers ({updated.EasyInstall?.System})."
+                : $"{machine.Name}: Easy Install set up ({updated.EasyInstall?.System}).");
             Ui.Post(() =>
             {
                 _shell.FinishEasyInstallSetup(directory, updated, PowerOnAfter);
@@ -1118,9 +1270,11 @@ public sealed partial class NewMachineViewModel : ObservableObject
                 new("System", IsWindows ? Edition?.DisplayName ?? GuestLabel : GuestLabel),
                 new("Installer", Path.GetFileName(IsoPath) ?? ""),
                 IsWindows
-                    ? new("Easy Install", $"{Edition?.DisplayName ?? "Windows"} for {UserName}{(Password.Length == 0 ? " (no password)" : "")}{(LeanWindows ? ", Lean" : "")}")
+                    ? new("Easy Install", $"{Edition?.DisplayName ?? "Windows"} for {UserName}{(Password.Length == 0 ? " (no password)" : "")}{(LeanWindows && Devices.Lean ? ", Lean" : "")}")
                     : new("Easy Install", $"For {UserName}, host name {LinuxEasyInstall.HostName(Name)}, time zone {IanaTimeZone}"),
-                new("Hardware", "As the machine has it now (change it in Settings)"),
+                .. FirmwareFix.Length > 0 ? new DetailRow[] { new("Firmware", FirmwareFix) } : [],
+                new("Hardware", FirmwareFix.Length > 0 ? "Otherwise as the machine has it now (change it in Settings)" : "As the machine has it now (change it in Settings)"),
+                .. StartOver ? new DetailRow[] { new("Starting over", "The machine is turned off, what Setup has installed so far is erased, and the installation starts again from the beginning.") } : [],
             ];
         }
 
@@ -1153,7 +1307,7 @@ public sealed partial class NewMachineViewModel : ObservableObject
                 _ => "None yet (attach one later in Settings)",
             }),
         };
-        if (EasyInstallShown && IsWindows) rows.Add(new("Easy Install", $"{Edition?.DisplayName ?? "Windows"} for {UserName}{(Password.Length == 0 ? " (no password)" : "")}{(InstallDrivers ? ", with the VirtIO drivers and guest tools" : "")}"));
+        if (EasyInstallShown && IsWindows) rows.Add(new("Easy Install", $"{Edition?.DisplayName ?? "Windows"} for {UserName}{(Password.Length == 0 ? " (no password)" : "")}{(InstallDrivers && Devices.GuestToolsInstaller ? ", with the VirtIO drivers and guest tools" : "")}"));
         if (IsCloud) rows.Add(new("Account", $"{LinuxEasyInstall.AccountName(UserName)}{(CloudKeys.Count > 0 ? ", signs in with your SSH key" : "")}{(Password.Length > 0 ? ", with a password" : "")}; the guest tools are added on first start"));
         if (EasyInstallShown && IsLinuxEasy) rows.Add(new("Easy Install", $"For {UserName}, host name {LinuxEasyInstall.HostName(Name)}, time zone {IanaTimeZone}"));
         rows.Add(new("Memory", $"{MemoryGb} GB"));
@@ -1166,7 +1320,11 @@ public sealed partial class NewMachineViewModel : ObservableObject
 }
 
 /// <summary>What reading an installer disc found.</summary>
-internal sealed record DiscDetection(bool Problem, GuestConfig? Guest, string Text, IReadOnlyList<WindowsEdition> Editions, string Name, LinuxInstaller Linux = LinuxInstaller.None);
+internal sealed record DiscDetection(bool Problem, GuestConfig? Guest, string Text, IReadOnlyList<WindowsEdition> Editions, string Name, LinuxInstaller Linux = LinuxInstaller.None)
+{
+    /// <summary>A Windows disc's own facts (architecture, the edition it was made for, its default keys).</summary>
+    public WindowsMediaInfo? Windows { get; init; }
+}
 
 /// <summary>A step in the wizard's rail.</summary>
 public sealed record StepItem(string Title, bool IsCurrent, bool IsDone);

@@ -258,7 +258,7 @@ public sealed partial class MachineViewModel : ObservableObject
     private bool _guestToolsMissing;
 
     /// <summary>The address line: the guest's address, or why there is none yet.</summary>
-    public string GuestAddressText => GuestAddress ?? (GuestToolsMissing ? "Needs the guest tools (not installed)" : "Waiting for the guest tools…");
+    public string GuestAddressText => GuestAddress ?? (!GuestToolsInstallable ? "Not reported (this system has no guest tools)" : GuestToolsMissing ? "Needs the guest tools (not installed)" : "Waiting for the guest tools…");
 
     /// <summary>"How to install" is the card's main button while the tools are missing.</summary>
     public bool GuestToolsPrimary => GuestToolsMissing && !ShowGuestToolsSteps;
@@ -279,7 +279,10 @@ public sealed partial class MachineViewModel : ObservableObject
 
     public GuestToolsAdvice GuestToolsAdvice => GuestTools.Advise(Machine.Guest, _guestReleaseId);
 
-    public string GuestToolsStatus => !IsActive ? "Power the machine on to check for them." : GuestToolsAnswering switch
+    /// <summary>There are guest tools to install in this system (a Windows older than 10, macOS and a few others have none).</summary>
+    public bool GuestToolsInstallable => GuestToolsAdvice is { } advice && (advice.Steps.Count > 0 || advice.Command is not null);
+
+    public string GuestToolsStatus => !GuestToolsInstallable && GuestToolsAnswering != true ? "Not available for this system." : !IsActive ? "Power the machine on to check for them." : GuestToolsAnswering switch
     {
         true => "Running: the address, a clean shut down and the clock work through them.",
         false when GuestToolsMissing => "Not installed. Copy and paste between this computer and the machine needs them, and so do a screen that follows the window's size, the machine's address and a clean shut down.",
@@ -288,7 +291,7 @@ public sealed partial class MachineViewModel : ObservableObject
     };
 
     /// <summary>"ok", "warn" or "off": the color of the status dot.</summary>
-    public string GuestToolsDot => !IsActive || GuestToolsAnswering is null ? "off" : GuestToolsAnswering == true ? "ok" : "warn";
+    public string GuestToolsDot => !IsActive || GuestToolsAnswering is null ? "off" : GuestToolsAnswering == true ? "ok" : GuestToolsInstallable ? "warn" : "off";
 
     [RelayCommand]
     private void ToggleGuestToolsSteps() => ShowGuestToolsSteps = !ShowGuestToolsSteps;
@@ -1083,7 +1086,9 @@ public sealed partial class MachineViewModel : ObservableObject
             {
                 GuestAddress = text;
                 GuestToolsAnswering = addresses is not null;
-                GuestToolsMissing = addresses is null && !watcher.Exited.IsCompleted && DateTimeOffset.Now - watcher.Machine.Started > ClipboardGrace;
+                // "Not installed" is only said of tools that can be installed (a Windows older than 10 has none).
+                GuestToolsMissing = addresses is null && !watcher.Exited.IsCompleted && DateTimeOffset.Now - watcher.Machine.Started > ClipboardGrace
+                                    && GuestToolsInstallable;
                 if (releaseId is not null) { _guestReleaseId = releaseId; OnPropertyChanged(nameof(GuestToolsAdvice)); }
             });
             await Task.WhenAny(watcher.Exited, Task.Delay(10_000)).ConfigureAwait(false);

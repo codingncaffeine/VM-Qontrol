@@ -137,7 +137,8 @@ public static class QemuCommandBuilder
 
         // ── configure_ram
         var memory = m.MemoryMiB ?? Recommendations.QuickemuMemoryMiB(host.MemoryGB);
-        var minimumGiB = isWindows ? 4 : os == "macos" ? 8 : 0;
+        // Windows 10 and 11 need 4 GB to install well; Windows 7 and 8 ask for 2, and older ones for far less.
+        var minimumGiB = isWindows ? GuestHardware.WindowsVersion(m.Guest) switch { null or { Major: >= 10 } => 4, { Major: 6 } => 2, _ => 0 } : os == "macos" ? 8 : 0;
         if (minimumGiB > 0 && memory / 1024 < minimumGiB)
         {
             var what = isWindows ? "Windows" : "macOS";
@@ -193,6 +194,14 @@ public static class QemuCommandBuilder
         };
         var usbController = m.Usb.Controller ?? (os.EndsWith("solaris", StringComparison.Ordinal) || (os == "macos" && macVirtio) ? "xhci" : "ehci");
         var passthroughController = os == "macos" ? (macVirtio ? "nec-usb-xhci" : "usb-ehci") : "qemu-xhci";
+        // Windows 7 and older carry no USB 3 (xHCI) driver: a hand-over controller of that kind is an unknown device to
+        // them and takes nothing. Their machines get the USB 2 controller with its three USB 1 companions instead (the
+        // ICH9 set, as libvirt gives such guests): together they take every speed, and Windows has drivers for both.
+        var usb2Pass = isWindows && m.ImportedFrom is null && GuestHardware.WindowsVersion(m.Guest) is { } nt && nt < new Version(6, 2);
+        string[] PassController(string id) => usb2Pass
+            ? ["-device", $"ich9-usb-ehci1,id={id}", "-device", $"ich9-usb-uhci1,masterbus={id}.0,firstport=0",
+               "-device", $"ich9-usb-uhci2,masterbus={id}.0,firstport=2", "-device", $"ich9-usb-uhci3,masterbus={id}.0,firstport=4"]
+            : ["-device", $"{passthroughController},id={id}"];
         if (os == "macos" && macVirtio) tweaks.AddRange(["-global", "nec-usb-xhci.msi=off"]);
         var balloon = m.Devices.Balloon ?? (os != "macos" || macVirtio);
         var macDisk = macVirtio || release == "catalina" ? "virtio-blk-pci" : "ide-hd,bus=ahci.2";
@@ -320,7 +329,7 @@ public static class QemuCommandBuilder
         if (m.Devices.Rng ?? true) args.AddRange(["-device", "virtio-rng-pci,rng=rng0", "-object", "rng-random,id=rng0,filename=/dev/urandom"]);
         if (!ctx.Headless)
         {
-            args.AddRange(["-device", $"{passthroughController},id=spicepass"]);
+            args.AddRange(PassController("spicepass"));
             for (var i = 1; i <= 3; i++)
                 args.AddRange(["-chardev", $"spicevmc,id=usbredirchardev{i},name=usbredir", "-device", $"usb-redir,chardev=usbredirchardev{i},id=usbredirdev{i}"]);
             args.AddRange(["-device", "pci-ohci,id=smartpass", "-device", "usb-ccid"]);
@@ -400,6 +409,13 @@ public static class QemuCommandBuilder
             Connect.UntilInstalled => !ctx.SystemDiskUsed || os == "kolibrios",
             _ => true,
         };
+        // A Windows machine of VM Qontrol's own on the classic IDE controller (BIOS firmware): the system disk has the
+        // first IDE place from the first power on, and the installer and answer discs go behind it. Left to QEMU the
+        // disk sits behind those discs and moves forward once they are taken out after the install; Windows 7 meets the
+        // disk in its new place with "You must restart your computer to apply these changes" at the first desktop.
+        // An installed machine's disk is in the first place already, so nothing moves for machines that exist.
+        var fixedIdeDisk = isWindows && machineType == "pc" && m.ImportedFrom is null && m.Disks.Count > 0 && m.Disks[0].Bus is DiskBus.Sata or DiskBus.Ide;
+        var (installerIndex, answersIndex) = fixedIdeDisk ? (2, 3) : (0, 2);
         var installer = m.Media.FirstOrDefault(x => x.Role == MediaRole.Installer && Attached(x));
         var installerPath = installer is null ? null : File(installer.File);
         if (installerPath is not null && os == "freedos") args.AddRange(["-boot", "order=dc"]);
@@ -407,14 +423,14 @@ public static class QemuCommandBuilder
         else if (installerPath is not null && os == "reactos") { args.AddRange(["-boot", "order=d", "-drive", $"if=ide,index=2,media=cdrom,file={EscapeOption(installerPath)}"]); installerPath = null; }
         else if (installerPath is not null && os == "windows"
                  && m.Media.FirstOrDefault(x => x.Role == MediaRole.Unattended) is { } answers && ctx.FileExists(File(answers.File)))
-            args.AddRange(["-drive", $"media=cdrom,index=2,file={EscapeOption(File(answers.File))}"]);
+            args.AddRange(["-drive", $"media=cdrom,index={answersIndex},file={EscapeOption(File(answers.File))}"]);
         else if (os != "windows" && m.Media.FirstOrDefault(x => x.Role == MediaRole.Unattended && Attached(x)) is { } linuxAnswers)
             // A Linux answer-file disc (Ubuntu's cidata seed, a kickstart volume) rides beside the installer while it installs.
-            args.AddRange(["-drive", $"media=cdrom,index=2,file={EscapeOption(File(linuxAnswers.File))}"]);
+            args.AddRange(["-drive", $"media=cdrom,index={answersIndex},file={EscapeOption(File(linuxAnswers.File))}"]);
 
         foreach (var floppy in m.Media.Where(x => x.Role == MediaRole.Floppy && Attached(x)))
             args.AddRange(["-drive", $"if=floppy,format=raw,file={EscapeOption(File(floppy.File))}"]);
-        if (installerPath is not null) args.AddRange(["-drive", $"media=cdrom,index=0,file={EscapeOption(installerPath)}"]);
+        if (installerPath is not null) args.AddRange(["-drive", $"media=cdrom,index={installerIndex},file={EscapeOption(installerPath)}"]);
         if (m.Media.FirstOrDefault(x => x.Role == MediaRole.Drivers && Attached(x)) is { } drivers)
             args.AddRange(["-drive", $"media=cdrom,index=1,file={EscapeOption(File(drivers.File))}"]);
 
@@ -446,7 +462,7 @@ public static class QemuCommandBuilder
             else if (os == "windows-server" && device0 is null)
                 args.AddRange(["-device", "ide-hd,drive=SystemDisk", "-drive", $"id=SystemDisk,if=none,format=qcow2,file={EscapeOption(diskPath)},{optimizations}{Throttle(disk)}"]);
             else
-                args.AddRange(["-device", $"{device0 ?? "virtio-blk-pci"},drive=SystemDisk", "-drive", $"id=SystemDisk,if=none,format={disk.Format},file={EscapeOption(diskPath)},{optimizations}{Throttle(disk)}"]);
+                args.AddRange(["-device", $"{(fixedIdeDisk ? "ide-hd,bus=ide.0,unit=0" : device0 ?? "virtio-blk-pci")},drive=SystemDisk", "-drive", $"id=SystemDisk,if=none,format={disk.Format},file={EscapeOption(diskPath)},{optimizations}{Throttle(disk)}"]);
 
             for (var i = 1; i < m.Disks.Count; i++)
             {
@@ -467,7 +483,7 @@ public static class QemuCommandBuilder
         // (QEMU: "speed mismatch", then it resets the device over and over). Imported quickemu machines keep quickemu's line.
         if (m.Usb.Passthrough.Count > 0 || m.HostDrives.Count > 0 || (m.ImportedFrom is null && os != "macos"))
         {
-            args.AddRange(["-device", $"{passthroughController},id=hostpass"]);
+            args.AddRange(PassController("hostpass"));
             foreach (var u in m.Usb.Passthrough)
                 args.AddRange(["-device", $"usb-host,bus=hostpass.0,vendorid=0x{u.VendorId},productid=0x{u.ProductId},id={Devices.UsbHost.RuleId(u.VendorId, u.ProductId)}"]);
         }

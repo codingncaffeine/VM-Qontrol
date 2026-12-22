@@ -56,6 +56,21 @@ public static class InstallSignal
         "if (-not $p -and $ports.Count -eq 1) { $p = $ports[0] }; " +
         "if ($p) { $s = New-Object System.IO.Ports.SerialPort $p.DeviceID; $s.Open(); $s.WriteLine('" + Marker + "'); $s.Close() }\"";
 
+    /// <summary>
+    /// Windows 7 runs a first-logon command through its "run once" list, which silently leaves out any command line
+    /// longer than this (measured 2026-12-21: steps of about 400 characters never started, a short one did).
+    /// </summary>
+    public const int Windows7CommandLimit = 259;
+
+    /// <summary>
+    /// The same step for Windows 7, short enough for <see cref="Windows7CommandLimit"/> and written for its PowerShell 2
+    /// (no Get-CimInstance): it runs beside the desktop, out of sight, writes the marker to the port whose ACPI instance
+    /// is _UID 4, and tries again every two seconds for ten minutes while the port is not there.
+    /// </summary>
+    public const string WindowsCommandPowerShell2 =
+        "cmd /c start /min powershell -NoP -W Hidden -C \"1..300|%{try{$p=@(gwmi Win32_SerialPort|?{$_.PNPDeviceID -eq 'ACPI\\PNP0501\\4'})[0].DeviceID;" +
+        "$s=New-Object IO.Ports.SerialPort $p;$s.Open();$s.WriteLine('" + Marker + "');$s.Close();break}catch{sleep 2}}\"";
+
     /// <summary>Linux installers' last step (run in the installer, before it restarts into the new system).</summary>
     public const string LinuxCommand = "echo " + Marker + " > /dev/ttyS3";
 
@@ -99,6 +114,18 @@ public static class InstallSignal
         var file = Path.Combine(machineDirectory, FileName);
         if (!ReadCapped(file).Contains("\nfinished ", StringComparison.Ordinal))
             File.AppendAllText(file, "finished " + at.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+    }
+
+    /// <summary>
+    /// The person says the system is installed, for an install whose own marker never arrived (the guest was changed
+    /// by hand, or its step could not run): the marker is written for it, with the time.
+    /// </summary>
+    public static void MarkFinished(string machineDirectory, DateTimeOffset at)
+    {
+        var file = Path.Combine(machineDirectory, FileName);
+        if (!File.Exists(file)) File.WriteAllText(file, StartedPrefix + at.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+        if (ReadCapped(file).Contains(Marker, StringComparison.Ordinal)) return;
+        File.AppendAllText(file, "\n" + Marker + "\nfinished " + at.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\n");
     }
 
     /// <summary>The person closed the "installed" card: it stays closed.</summary>

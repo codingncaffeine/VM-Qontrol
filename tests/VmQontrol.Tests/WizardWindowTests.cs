@@ -193,6 +193,85 @@ public sealed class WizardWindowTests
     }
 
     /// <summary>
+    /// A real Windows 7 disc through the wizard (VMQONTROL_WINDOWS7_ISO=path; never committed): the edition the disc was
+    /// made for is chosen, BIOS is the recommended firmware, no driver disc is asked for or downloaded, and the machine
+    /// made is one Windows 7's Setup can install on, with the disc's own key in its answer file.
+    /// </summary>
+    [Trait("Tier", "Integration")]
+    [Fact]
+    public async Task A_Windows_7_disc_walks_through_the_wizard_to_a_machine_its_Setup_can_install_on()
+    {
+        var iso = Environment.GetEnvironmentVariable("VMQONTROL_WINDOWS7_ISO");
+        Assert.SkipWhen(iso is not { Length: > 0 } || !File.Exists(iso), "No Windows 7 disc was named in VMQONTROL_WINDOWS7_ISO.");
+        var disc = WindowsMedia.Inspect(iso!)!;
+        using var profile = new TestProfile("wizard-seven");
+        Directory.CreateDirectory(profile.Paths.DefaultLibrary);
+
+        var seen = await Ui.Run(() =>
+        {
+            var (window, shell) = Open(profile);
+            Ui.PumpUntil(() => shell.Welcome.Checked, "the host check");
+            Ui.Click(window, Named<Button>(window, "NewMachine"));
+            Ui.PumpUntil(() => shell.Wizard is not null, "the wizard");
+            var wizard = shell.Wizard!;
+            _ = wizard.UseIsoAsync(iso!);
+            Ui.PumpUntil(() => wizard.Editions.Count > 0, "the editions", 30);
+            Ui.PumpUntil(() => wizard.MemoryReason.Length > 0, "the recommendations", 20);
+            Ui.Pump(0.3);
+            var edition = wizard.Edition?.EditionId;
+            var editionNote = Named<TextBlock>(window, "EditionNote").Text;
+            Ui.Capture(window, "s17", "seven-0-installer");
+            Ui.Click(window, Named<Button>(window, "Next"));
+            Ui.Pump(0.2);
+            Ui.Click(window, Named<Button>(window, "Next"));
+            Ui.PumpUntil(() => wizard.Step == 2, "the Easy Install page");
+            Ui.Pump(0.3);
+            // What the page draws for this Windows: no guest tools switch, no Lean switch, the note about standard parts.
+            var toolsSwitch = Named<ToggleSwitch>(window, "InstallDrivers").IsEffectivelyVisible;
+            var leanSwitch = Named<ToggleSwitch>(window, "LeanWindows").IsEffectivelyVisible;
+            var partsNote = Named<TextBlock>(window, "StandardPartsNote");
+            var parts = partsNote.IsEffectivelyVisible ? partsNote.Text : null;
+            var canContinue = wizard.NextCommand.CanExecute(null);
+            Ui.Capture(window, "s17", "seven-2-easy-install");
+            for (var guard = 0; wizard.Step < 4 && guard < 4; guard++)
+            {
+                Ui.Click(window, Named<Button>(window, "Next"));
+                Ui.Pump(0.2);
+            }
+
+            var bios = (Named<RadioButton>(window, "FirmwareBios").Content as string, Named<RadioButton>(window, "FirmwareBios").IsChecked == true);
+            Ui.Capture(window, "s17", "seven-4-hardware");
+            WalkToSummary(window, wizard, "s17-seven");
+            wizard.PowerOnAfter = false;
+            Ui.Click(window, Named<Button>(window, "Next"));
+            Ui.PumpUntil(() => shell.Wizard is null && shell.Selected is not null, "the new machine", 20);
+            var folder = shell.Selected!.Folder;
+            window.Close();
+            return (edition, editionNote, toolsSwitch, leanSwitch, parts, canContinue, bios, folder);
+        });
+
+        Assert.Equal(disc.DefaultEditionId, seen.edition, ignoreCase: true);
+        Assert.Contains("so that edition is chosen", seen.editionNote, StringComparison.Ordinal);
+        Assert.False(seen.toolsSwitch);
+        Assert.False(seen.leanSwitch);
+        Assert.Contains("SATA disk", seen.parts, StringComparison.Ordinal);
+        // No product key was typed: the disc's own key lets Easy Install go on.
+        Assert.True(seen.canContinue);
+        Assert.Equal(("BIOS (recommended)", true), seen.bios);
+        var machine = MachineStore.Load(Path.Combine(seen.folder, "vm.json"));
+        Assert.Equal("7", machine.Guest.Release);
+        Assert.Equal(FirmwareKind.Bios, machine.Firmware.Kind);
+        Assert.Equal(DiskBus.Sata, machine.Disks[0].Bus);
+        Assert.Equal("e1000", machine.Nics[0].Model);
+        Assert.DoesNotContain(machine.Media, x => x.Role == MediaRole.Drivers);
+        Assert.False(machine.EasyInstall!.Lean);
+        using var answers = IsoFiles.Open(Path.Combine(seen.folder, "unattended.iso"))!;
+        var entered = VmQontrol.Core.Install.WindowsAnswerFile.Read(System.Text.Encoding.UTF8.GetString(answers.Read("autounattend.xml")!))!;
+        Assert.Equal(disc.DiscKeyFor(disc.DefaultEditionId), entered.Key);
+        Assert.Equal(disc.DefaultEdition!.Index, entered.EditionIndex);
+    }
+
+    /// <summary>
     /// "From a template" on the first page: the system and hardware pages are skipped (the template decides them), the
     /// summary names the template and the kind of copy, and the machine made is an ordinary machine layered on the
     /// template's frozen disk. The control: before the template exists, the choice is disabled.

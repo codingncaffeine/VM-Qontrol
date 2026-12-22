@@ -7,7 +7,14 @@ public static class GuestNames
 {
     public static string Describe(GuestConfig g)
     {
-        var release = g.Release.Length > 0 ? " " + Title(g.Release) : "";
+        var release = g.Release.ToLowerInvariant() switch
+        {
+            "" => "",
+            "xp" => " XP",
+            "2008r2" or "2k8r2" => " 2008 R2",
+            "2012r2" or "2k12r2" => " 2012 R2",
+            _ => " " + Title(g.Release),
+        };
         return g.Os switch
         {
             "windows" => "Windows" + release,

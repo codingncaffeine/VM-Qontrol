@@ -51,21 +51,28 @@ public static class Recommendations
 
         // Memory: quickemu's band for this host, raised to what the system recommends, capped at half the host.
         var band = QuickemuMemoryMiB(host.MemoryGB);
+        // A Windows older than 10 was made for computers with a few gigabytes (32-bit ones cannot use more than 4, and
+        // Windows 7's home editions stop at 8 or 16): more than 4 GB would go unused. XP and older: 2 GB.
+        var older = GuestHardware.WindowsVersion(guest) is { Major: < 10 } nt ? nt : null;
+        var olderCapMiB = older is null ? long.MaxValue : older.Major >= 6 ? 4096L : 2048L;
         var minimumMiB = guest.Os switch
         {
             "windows" when guest.Release == "11" => 4096L,
+            "windows" or "windows-server" when older is { Major: < 6 } => 512L,
             "windows" or "windows-server" => 2048L,
             "macos" => 8192L,
             _ => osMinimum?.RamBytes is { } r ? r / (1024 * 1024) : 512,
         };
-        var wanted = Math.Max(band, osRecommended?.RamBytes is { } rr ? rr / (1024 * 1024) : 0);
+        var wanted = Math.Min(olderCapMiB, Math.Max(band, osRecommended?.RamBytes is { } rr ? rr / (1024 * 1024) : 0));
         wanted = size switch { MachineSize.Lighter => wanted / 2, MachineSize.Generous => wanted * 2, _ => wanted };
         // Half of this computer (a quarter, three quarters), in whole gigabytes (a 16 GB computer offers 8 GB, never 7.8).
         var share = size switch { MachineSize.Lighter => (1, 4), MachineSize.Generous => (3, 4), _ => (1, 2) };
         var cap = Math.Max(minimumMiB, host.MemoryGB * share.Item1 / share.Item2 * 1024L);
         var memory = Math.Max(minimumMiB, Math.Min(wanted, cap));
         var leaves = size switch { MachineSize.Lighter => "three quarters", MachineSize.Generous => "a quarter", _ => "half" };
-        var memoryReason = memory == minimumMiB && wanted > memory
+        var memoryReason = older is not null && band > olderCapMiB && size == MachineSize.Recommended
+            ? $"Plenty for {name}, which was made for computers with a few gigabytes of memory; more would go unused."
+            : memory == minimumMiB && wanted > memory
             ? $"{name} needs at least {Gb(minimumMiB)}; this computer cannot comfortably spare more."
             : memory == minimumMiB && size == MachineSize.Lighter
                 ? $"The least {name} needs; you chose lighter machines in Preferences."

@@ -22,9 +22,12 @@ internal static class Commands
           inspect MACHINE     Show a machine's settings, anything missing, and the QEMU command it would start.
                               MACHINE is a quickemu .conf, a vm.json, a machine folder, or a name in the library.
           detect FILE.iso     Name the operating system on an installer disc.
-          create NAME [--iso FILE] [--os OS] [--disk-gib N] [--memory-mib N] [--cores N] [--bios] [--tpm] [--[no-]secure-boot]
+          create NAME [--iso FILE] [--os OS] [--disk-gib N] [--memory-mib N] [--cores N] [--bios|--uefi] [--tpm] [--[no-]secure-boot]
                  [--easy-install --user NAME [--password-file FILE|-] [--edition N] [--key KEY] [--lean] [--drivers virtio-win.iso] [--first-logon CMD]]
                               Make a new machine in the library (the system is detected from --iso when --os is left out).
+                              The firmware is the one the system installs on (BIOS for Windows 7 and older, UEFI for
+                              current systems) unless --bios or --uefi says otherwise; --edition defaults to the one
+                              the disc was made for.
                               --easy-install installs Windows, Ubuntu, Fedora/RHEL or Debian with no questions
                               (Linux needs a password; --power-off-when-done stops the machine after installing).
                               --password-file reads the account's password from FILE, or from standard input with "-";
@@ -561,7 +564,8 @@ internal static class Commands
             }
         }
 
-        if (iso is not null && Option("--os") is null && WindowsMedia.Inspect(iso) is { } windows)
+        var disc = iso is not null ? WindowsMedia.Inspect(iso) : null;
+        if (disc is { } windows && Option("--os") is null)
         {
             guest = new GuestConfig { Os = windows.Server ? "windows-server" : "windows", Release = windows.Release, OsInfoId = guest.OsInfoId };
             output.WriteLine($"The disc holds {windows.Description}.");
@@ -601,18 +605,38 @@ internal static class Commands
                 return 2;
             }
 
+            if (!GuestHardware.Devices(guest).EasyInstall)
+            {
+                error.WriteLine("vmq create: Easy Install answers Windows 7 and newer; this Windows is older. Leave --easy-install out and answer its Setup yourself.");
+                return 2;
+            }
+
+            // The edition asked for, else the one the disc was made for (a "Windows 7 Ultimate" disc also holds the Home editions).
+            var index = (int)(Number("--edition") ?? disc?.DefaultEdition?.Index ?? 1);
+            var edition = disc?.Editions.FirstOrDefault(e => e.Index == index);
+            if (edition is not null && Number("--edition") is null && disc!.Editions.Count > 1) output.WriteLine($"Installing {edition.DisplayName} (edition {index}); --edition chooses another.");
             easy = new WindowsInstallChoices
             {
                 UserName = user,
                 Password = password ?? "",
                 ComputerName = WindowsAnswerFile.ComputerName(name),
-                EditionIndex = (int)(Number("--edition") ?? 1),
-                EditionName = iso is not null ? WindowsMedia.Inspect(iso)?.Editions.FirstOrDefault(e => e.Index == (int)(Number("--edition") ?? 1))?.Name ?? "" : "",
-                ConsumerDisc = iso is null || WindowsMedia.Inspect(iso)?.ConsumerDisc != false,
+                EditionIndex = index,
+                EditionName = edition?.Name ?? "",
+                EditionDisplayName = edition?.DisplayName ?? "",
+                // Windows older than 10 has no published setup keys: the disc's own default key for the edition installs it.
+                DiscKey = GuestHardware.Devices(guest).InboxDevicesOnly ? disc?.DiscKeyFor(edition?.EditionId ?? "") ?? "" : "",
+                Architecture = disc?.Architecture is { Length: > 0 } a ? a : "amd64",
+                ConsumerDisc = disc?.ConsumerDisc != false,
                 ProductKey = Option("--key") ?? "",
                 FirstLogonCommands = Option("--first-logon") is { } cmd ? [cmd] : [],
                 Lean = args.Contains("--lean"),
             };
+        }
+
+        if (easy is not null && GuestHardware.WindowsVersion(guest) is { Major: 6, Minor: < 2 } && easy.FirstLogonCommands.Any(c => c.Length > InstallSignal.Windows7CommandLimit))
+        {
+            error.WriteLine($"vmq create: Windows 7 runs a --first-logon command only when it is at most {InstallSignal.Windows7CommandLimit} characters long.");
+            return 2;
         }
 
         if (easy is not null && !WindowsAnswerFile.HasKey(easy))
@@ -621,6 +645,9 @@ internal static class Commands
             return 2;
         }
 
+        var advice = GuestHardware.Firmware(guest, host(), null, disc?.Architecture);
+        var uefi = args.Contains("--uefi") || (!args.Contains("--bios") && advice.Kind == FirmwareKind.Uefi);
+        if (advice.ProblemWith(uefi ? FirmwareKind.Uefi : FirmwareKind.Bios) is { } problem) output.WriteLine($"Note: {problem}");
         var (_, dir) = MachineFactory.Create(new NewMachineRequest
         {
             Name = name,
@@ -630,9 +657,9 @@ internal static class Commands
             DriversIso = Option("--drivers") is { } drv ? System.IO.Path.GetFullPath(drv) : null,
             MemoryMiB = Number("--memory-mib"),
             Cores = (int?)Number("--cores"),
-            Firmware = args.Contains("--bios") ? FirmwareKind.Bios : FirmwareKind.Uefi,
+            Firmware = uefi ? FirmwareKind.Uefi : FirmwareKind.Bios,
             Tpm = args.Contains("--tpm") || (isWindows && guest.Release == "11"),
-            SecureBoot = !args.Contains("--bios") && !args.Contains("--no-secure-boot") && (args.Contains("--secure-boot") || Recommendations.SecureBoot(guest, host())),
+            SecureBoot = uefi && !args.Contains("--no-secure-boot") && (args.Contains("--secure-boot") || Recommendations.SecureBoot(guest, host())),
             DiskGiB = Number("--disk-gib") ?? (isWindows ? 64 : guest.Os == "macos" ? 128 : 32),
             WindowsEasyInstall = easy,
             LinuxEasyInstall = linuxEasy,

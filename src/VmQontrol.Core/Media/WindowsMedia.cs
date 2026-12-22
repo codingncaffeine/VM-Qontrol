@@ -16,7 +16,39 @@ public sealed record WindowsMediaInfo(int Build, string Branch, string Architect
                                 || Editions.Any(e => e.Name.Contains("Home", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>"Windows 11 (build 26100)" — for the wizard.</summary>
-    public string Description => $"Windows {(Server ? "Server " : "")}{Release} (build {Build})";
+    public string Description => $"Windows {(Server ? "Server " : "")}{ReleaseName} (build {Build})";
+
+    /// <summary>The release as people say it ("7", "Vista", "2008 R2").</summary>
+    public string ReleaseName => Release switch { "vista" => "Vista", "2008r2" => "2008 R2", "2012r2" => "2012 R2", _ => Release };
+
+    /// <summary>
+    /// The edition the disc was made to install (sources/ei.cfg's EditionID: a "Windows 7 Ultimate" disc still holds
+    /// Home Basic to Ultimate); empty when the disc does not say.
+    /// </summary>
+    public string DefaultEditionId { get; init; } = "";
+
+    /// <summary>The disc is a volume-license one by its own word (sources/ei.cfg).</summary>
+    public bool VolumeChannel { get; init; }
+
+    /// <summary>
+    /// The disc's own default keys by edition id (sources/product.ini): what Setup itself installs an edition with when
+    /// no key is typed. They install and never activate; "gvlk" + the edition id holds a volume-license disc's key.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> DiscKeys { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>The disc's own key for an edition (see <see cref="DiscKeys"/>), or empty.</summary>
+    public string DiscKeyFor(string editionId)
+    {
+        if (editionId.Length == 0) return "";
+        if (VolumeChannel && DiscKeys.TryGetValue("gvlk" + editionId, out var volume)) return volume;
+        return DiscKeys.TryGetValue(editionId, out var key) ? key : "";
+    }
+
+    /// <summary>The edition a wizard starts on: the one the disc was made for, else Pro, else the first.</summary>
+    public WindowsEdition? DefaultEdition =>
+        (DefaultEditionId.Length > 0 ? Editions.FirstOrDefault(e => e.EditionId.Equals(DefaultEditionId, StringComparison.OrdinalIgnoreCase)) : null)
+        ?? Editions.FirstOrDefault(e => e.DisplayName.EndsWith(" Pro", StringComparison.Ordinal))
+        ?? Editions.FirstOrDefault();
 }
 
 /// <summary>
@@ -43,7 +75,8 @@ public static class WindowsMedia
 
     public static WindowsMediaInfo? Inspect(UdfReader udf) => Inspect((p, limit) => udf.ReadFile(p, limit), udf.ReadAt);
 
-    private static WindowsMediaInfo? Inspect(Func<string, int, byte[]?> readFile, Func<string, long, int, byte[]?> readAt)
+    /// <summary>The same from any reader of the disc's files (tests hand in a table of files).</summary>
+    internal static WindowsMediaInfo? Inspect(Func<string, int, byte[]?> readFile, Func<string, long, int, byte[]?> readAt)
     {
         if (readFile("sources/idwbinfo.txt", 64 * 1024) is not { } info) return null;
         var fields = Encoding.ASCII.GetString(info).Split('\n').Select(l => l.Trim().Split('=', 2)).Where(p => p.Length == 2)
@@ -55,8 +88,47 @@ public static class WindowsMedia
         if (build == 0) build = BranchBuild(fields.GetValueOrDefault("BuildBranch") ?? "");
         if (build == 0) return null;
         var server = editions.Any(e => e.Name.Contains("Server", StringComparison.OrdinalIgnoreCase));
-        var release = server ? ServerRelease(build) : build >= 22000 ? "11" : build >= 10240 ? "10" : build >= 9600 ? "8.1" : build >= 9200 ? "8" : "7";
-        return new WindowsMediaInfo(build, fields.GetValueOrDefault("BuildBranch") ?? "", fields.GetValueOrDefault("BuildArch") ?? "", release, server, editions);
+        var release = server ? ServerRelease(build) : build >= 22000 ? "11" : build >= 10240 ? "10" : build >= 9600 ? "8.1" : build >= 9200 ? "8" : build >= 7600 ? "7" : "vista";
+        var marker = EditionMarker(readFile("sources/ei.cfg", 4096));
+        return new WindowsMediaInfo(build, fields.GetValueOrDefault("BuildBranch") ?? "", fields.GetValueOrDefault("BuildArch") ?? "", release, server, editions)
+        {
+            DefaultEditionId = marker.EditionId,
+            VolumeChannel = marker.Volume,
+            DiscKeys = ParseDiscKeys(readFile("sources/product.ini", 64 * 1024)),
+        };
+    }
+
+    /// <summary>sources/ei.cfg: a section name on one line, its value on the next ([EditionID], [Channel], [VL]).</summary>
+    public static (string EditionId, bool Volume) EditionMarker(byte[]? file)
+    {
+        if (file is null) return ("", false);
+        var lines = Encoding.ASCII.GetString(file).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        string Value(string section)
+        {
+            var at = lines.FindIndex(l => l.Equals("[" + section + "]", StringComparison.OrdinalIgnoreCase));
+            return at >= 0 && at + 1 < lines.Count && !lines[at + 1].StartsWith('[') ? lines[at + 1] : "";
+        }
+
+        var edition = Value("EditionID");
+        return (edition.All(char.IsAsciiLetterOrDigit) ? edition : "", Value("Channel").Equals("Volume", StringComparison.OrdinalIgnoreCase) || Value("VL") == "1");
+    }
+
+    /// <summary>sources/product.ini: "EditionId=XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" lines; anything else in the file is left out.</summary>
+    public static IReadOnlyDictionary<string, string> ParseDiscKeys(byte[]? file)
+    {
+        var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (file is null) return keys;
+        foreach (var line in Encoding.ASCII.GetString(file).Split('\n'))
+        {
+            var parts = line.Trim().Split('=', 2);
+            if (parts.Length != 2) continue;
+            var (name, key) = (parts[0].Trim(), parts[1].Trim().ToUpperInvariant());
+            if (name.Length == 0 || !name.All(char.IsAsciiLetterOrDigit)) continue;
+            var groups = key.Split('-');
+            if (groups.Length == 5 && groups.All(g => g.Length == 5 && g.All(char.IsAsciiLetterOrDigit))) keys[name] = key;
+        }
+
+        return keys;
     }
 
     /// <summary>The first build of each Windows development branch, for discs whose catalog cannot be read.</summary>
@@ -83,6 +155,10 @@ public static class WindowsMedia
         >= 20348 => "2022",
         >= 17763 => "2019",
         >= 14393 => "2016",
+        >= 9600 => "2012r2",
+        >= 9200 => "2012",
+        >= 7600 => "2008r2",
+        >= 6001 => "2008",
         _ => "",
     };
 

@@ -9,6 +9,10 @@
     <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,20">
       <TextBlock x:Name="WizardTitle" Text="{Binding WizardTitle}" Classes="hero" />
       <TextBlock Text="{Binding WizardSubtitle}" Classes="muted" TextWrapping="Wrap" />
+      <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding StartOver}" Margin="0,6,0,0">
+        <Path Classes="icon" Data="{StaticResource IconWarning}" Stroke="{DynamicResource QWarning}" VerticalAlignment="Top" />
+        <TextBlock x:Name="StartOverNote" Text="{Binding StartOverNote}" TextWrapping="Wrap" MaxWidth="820" />
+      </StackPanel>
     </StackPanel>
 
     <!-- Back / Continue -->
@@ -104,7 +108,7 @@
                     </DataTemplate>
                   </ComboBox.ItemTemplate>
                 </ComboBox>
-                <TextBlock Text="The disc holds several editions; Pro is chosen because it suits most people. Your license key decides which one you may activate." Classes="muted" TextWrapping="Wrap" />
+                <TextBlock x:Name="EditionNote" Text="{Binding EditionNote}" Classes="muted" TextWrapping="Wrap" />
               </StackPanel>
             </StackPanel>
           </Border>
@@ -215,6 +219,8 @@
             <TextBlock Text="If this is wrong, choose the system here" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding GuestChoices}" SelectedItem="{Binding GuestOverride}" AutomationProperties.Name="Operating system, if the detected one is wrong" PlaceholderText="Keep the detected system" MinWidth="320" />
             <TextBlock Text="The system decides the virtual hardware: the processor features, the disk and network adapters, and the firmware. The detected choice is right for almost every disc." Classes="muted" TextWrapping="Wrap" />
+            <TextBlock x:Name="EasyInstallUnavailableNote" Text="{Binding EasyInstallUnavailableNote}" TextWrapping="Wrap"
+                       IsVisible="{Binding EasyInstallUnavailableNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           </StackPanel>
         </StackPanel>
 
@@ -245,8 +251,11 @@
               <TextBlock Grid.Row="4" Text="Time zone" VerticalAlignment="Center" IsVisible="{Binding !IsCloud}" />
               <ComboBox Grid.Row="4" Grid.Column="1" AutomationProperties.Name="Time zone" ItemsSource="{Binding TimeZones}" SelectedItem="{Binding TimeZoneChoice}" HorizontalAlignment="Stretch" MaxDropDownHeight="360" IsVisible="{Binding IsWindowsEasy}" />
               <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding IanaTimeZone}" VerticalAlignment="Center" IsVisible="{Binding IsLinuxEasy}" />
-              <TextBlock Grid.Row="5" Text="Guest tools" VerticalAlignment="Top" Margin="0,6,0,0" IsVisible="{Binding IsWindowsEasy}" />
-              <StackPanel Grid.Row="5" Grid.Column="1" Spacing="4" IsVisible="{Binding IsWindowsEasy}">
+              <TextBlock Grid.Row="5" Text="Disk and network" VerticalAlignment="Top" IsVisible="{Binding StandardPartsNoteShown}" />
+              <TextBlock x:Name="StandardPartsNote" Grid.Row="5" Grid.Column="1" Text="{Binding StandardPartsNote}" Classes="muted" TextWrapping="Wrap"
+                         FontSize="{DynamicResource QFontSmall}" IsVisible="{Binding StandardPartsNoteShown}" />
+              <TextBlock Grid.Row="5" Text="Guest tools" VerticalAlignment="Top" Margin="0,6,0,0" IsVisible="{Binding GuestToolsOffered}" />
+              <StackPanel Grid.Row="5" Grid.Column="1" Spacing="4" IsVisible="{Binding GuestToolsOffered}">
                 <ToggleSwitch x:Name="InstallDrivers" AutomationProperties.Name="Install the guest tools" IsChecked="{Binding InstallDrivers}" OnContent="Recommended: install them" OffContent="Without them" />
                 <TextBlock Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource QFontSmall}"
                            Text="The VirtIO drivers and guest tools give Windows the fast disk and network, copy and paste, a screen that follows the window, and the machine's address. Without them Windows uses slower standard hardware it already knows." />
@@ -255,8 +264,8 @@
                   <Button x:Name="ChooseDrivers" Grid.Column="1" Classes="tool" Content="Use my own disc image…" />
                 </Grid>
               </StackPanel>
-              <TextBlock Grid.Row="6" Text="Lean Windows" VerticalAlignment="Top" Margin="0,6,0,0" IsVisible="{Binding IsWindowsEasy}" />
-              <StackPanel Grid.Row="6" Grid.Column="1" Spacing="4" IsVisible="{Binding IsWindowsEasy}">
+              <TextBlock Grid.Row="6" Text="Lean Windows" VerticalAlignment="Top" Margin="0,6,0,0" IsVisible="{Binding LeanOffered}" />
+              <StackPanel Grid.Row="6" Grid.Column="1" Spacing="4" IsVisible="{Binding LeanOffered}">
                 <ToggleSwitch x:Name="LeanWindows" AutomationProperties.Name="Lean Windows: leave out the extras" IsChecked="{Binding LeanWindows}" OnContent="Recommended: without the extras" OffContent="Everything Windows comes with" />
                 <TextBlock Text="{Binding LeanNote}" Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource QFontSmall}" />
               </StackPanel>
@@ -298,19 +307,26 @@
           <Border Classes="card">
             <StackPanel Spacing="8">
               <TextBlock Text="Firmware" FontWeight="SemiBold" />
-              <WrapPanel ItemSpacing="18">
-                <CheckBox Content="UEFI firmware" IsChecked="{Binding Uefi}" />
+              <WrapPanel ItemSpacing="18" LineSpacing="6">
+                <RadioButton x:Name="FirmwareUefi" GroupName="Firmware" Content="{Binding UefiLabel}" IsChecked="{Binding Uefi}"
+                             ToolTip.Tip="The firmware of today's computers: every current system expects it" />
+                <RadioButton x:Name="FirmwareBios" GroupName="Firmware" Content="{Binding BiosLabel}" IsChecked="{Binding Bios}"
+                             ToolTip.Tip="The classic firmware of older computers: Windows 7 and older systems were made for it" />
                 <CheckBox Content="Secure Boot" IsChecked="{Binding SecureBoot}" IsEnabled="{Binding Uefi}" />
                 <CheckBox Content="TPM 2.0" IsChecked="{Binding Tpm}" />
               </WrapPanel>
-              <TextBlock Text="{Binding FirmwareReason}" Classes="muted" TextWrapping="Wrap" />
+              <TextBlock x:Name="FirmwareReason" Text="{Binding FirmwareReason}" Classes="muted" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasFirmwareWarning}">
+                <Path Classes="icon" Data="{StaticResource IconWarning}" Stroke="{DynamicResource QWarning}" VerticalAlignment="Top" />
+                <TextBlock x:Name="FirmwareWarning" Text="{Binding FirmwareWarning}" Classes="warn" TextWrapping="Wrap" MaxWidth="560" />
+              </StackPanel>
             </StackPanel>
           </Border>
         </StackPanel>
 
         <!-- 5 Summary -->
         <StackPanel Spacing="14" IsVisible="{Binding Step, Converter={x:Static vm:Text.Is}, ConverterParameter=5}">
-          <TextBlock Text="Ready to create" Classes="h1" />
+          <TextBlock x:Name="SummaryTitle" Text="{Binding SummaryTitle}" Classes="h1" />
           <Border Classes="card">
             <ItemsControl x:Name="Summary" ItemsSource="{Binding Summary}">
               <ItemsControl.ItemTemplate>

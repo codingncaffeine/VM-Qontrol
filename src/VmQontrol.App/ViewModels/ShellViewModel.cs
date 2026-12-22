@@ -822,6 +822,23 @@ public sealed partial class ShellViewModel : ObservableObject
         Wizard = wizard;
     }
 
+    /// <summary>The same pages for an installation that has not finished: correct an answer and start it again.</summary>
+    public void ChangeEasyInstallAnswers(MachineViewModel machine)
+    {
+        if (Wizard is not null) return;
+        var wizard = new NewMachineViewModel(this, machine.Machine, machine.Folder, startOver: true);
+        wizard.Closed += () => Ui.Post(() =>
+        {
+            if (Wizard == wizard) Wizard = null;
+            Selected ??= machine;
+        });
+        Wizard = wizard;
+    }
+
+    /// <summary>Before an installation starts over: the machine in <paramref name="directory"/> is off, turned off here if it ran.</summary>
+    public Task<bool> PowerOffForStartOverAsync(string directory) =>
+        _all.FirstOrDefault(m => m.Folder == directory) is { } vm ? vm.PowerOffAndWaitAsync() : Task.FromResult(true);
+
     /// <summary>After Easy Install was set up on an existing machine: its page shows the new card, and it powers on if asked.</summary>
     public void FinishEasyInstallSetup(string directory, Core.Machines.MachineConfig machine, bool powerOn)
     {

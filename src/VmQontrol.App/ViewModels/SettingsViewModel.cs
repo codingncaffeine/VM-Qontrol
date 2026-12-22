@@ -403,13 +403,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     // General
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _notes;
-    [ObservableProperty] private GuestChoice? _guest;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FirmwareAdvice), nameof(FirmwareWarning), nameof(HasFirmwareWarning))]
+    private GuestChoice? _guest;
 
     /// <summary>
     /// The list entry the page opened on. The list is shorter than the systems a machine can be (macOS releases, Windows
     /// Server years): the machine's own system stays as it is unless the person picks another entry.
     /// </summary>
     private readonly GuestChoice? _guestAtOpen;
+
+    /// <summary>The machine's system as it will be saved.</summary>
+    private GuestConfig GuestToSave => Guest is { } g && g != _guestAtOpen ? Original.Guest with { Os = g.Os, Release = g.Release } : Original.Guest;
 
     // Memory and processors
     [ObservableProperty] private bool _memoryAuto;
@@ -606,7 +611,22 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     // Firmware
-    [ObservableProperty] private bool _uefi;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FirmwareWarning), nameof(HasFirmwareWarning))]
+    private bool _uefi;
+
+    /// <summary>The firmware this machine's system installs on, on this computer (GuestHardware).</summary>
+    private FirmwareAdvice? FirmwareAdviceFor => _host is { } host ? GuestHardware.Firmware(GuestToSave, host, GuestNames.Describe(GuestToSave)) : null;
+
+    /// <summary>"Recommended for Windows 7: BIOS." and why.</summary>
+    public string FirmwareAdvice => FirmwareAdviceFor is { } a
+        ? $"Recommended for {GuestNames.Describe(GuestToSave)}: {(a.Kind == FirmwareKind.Uefi ? "UEFI" : "BIOS")}. {a.Reason}"
+        : "";
+
+    /// <summary>What goes wrong with the firmware chosen, when the system cannot be expected to start on it.</summary>
+    public string FirmwareWarning => FirmwareAdviceFor?.ProblemWith(Uefi ? FirmwareKind.Uefi : FirmwareKind.Bios) ?? "";
+
+    public bool HasFirmwareWarning => FirmwareWarning.Length > 0;
     [ObservableProperty] private bool _secureBoot;
     [ObservableProperty] private bool _tpm;
 

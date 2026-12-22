@@ -282,6 +282,12 @@
                     <Button x:Name="InstallPowerOn" Classes="primary" Command="{Binding PowerOnCommand}" IsVisible="{Binding InstallNotStarted}" IsEnabled="{Binding !Busy}" Content="Power on and install" />
                     <Button Classes="primary" Command="{Binding PowerOnCommand}" IsVisible="{Binding InstallWaiting}" IsEnabled="{Binding !Busy}" Content="Power on and carry on" />
                     <Button x:Name="InstallGotIt" Classes="tool" Command="{Binding AcknowledgeInstallCommand}" IsVisible="{Binding InstallFinished}" Content="Got it" />
+                    <Button x:Name="ChangeAnswers" Classes="tool" Command="{Binding ChangeAnswersCommand}" IsVisible="{Binding ShowChangeAnswers}" Content="Change answers…"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            ToolTip.Tip="A wrong product key, edition, name or password? Correct it and start the installation again from the beginning" />
+                    <Button x:Name="MarkInstalled" Classes="tool" Command="{Binding MarkInstalledCommand}" IsVisible="{Binding ShowMarkInstalled}" Content="It has finished"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            ToolTip.Tip="The system is installed and running, yet this card still says installing? This tells VM Qontrol it is done" />
                     <Button x:Name="SetUpEasyInstall" Classes="primary" Command="{Binding SetUpEasyInstallCommand}" IsVisible="{Binding ShowEasyInstallOffer}" Content="Set up Easy Install…" />
                     <Button Classes="tool" Command="{Binding DismissEasyInstallOfferCommand}" IsVisible="{Binding ShowEasyInstallOffer}" Content="I will install it myself" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
                   </StackPanel>

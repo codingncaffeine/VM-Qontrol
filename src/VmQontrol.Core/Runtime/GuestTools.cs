@@ -25,6 +25,10 @@ public static class GuestTools
     {
         switch (guest.Os)
         {
+            case "windows" or "windows-server" when !GuestHardware.Devices(guest).GuestToolsInstaller:
+                // The virtio-win installer and its current drivers are made for Windows 10 and newer.
+                return new GuestToolsAdvice("The guest tools are made for Windows 10 and newer, so this Windows has no copy and paste with this computer, no screen that follows the window's size, and does not report its address here. "
+                    + "The machine works without them: Windows uses its own disk, network, sound and display drivers.", [], null, false);
             case "windows" or "windows-server":
                 return new GuestToolsAdvice(Brings,
                 [
