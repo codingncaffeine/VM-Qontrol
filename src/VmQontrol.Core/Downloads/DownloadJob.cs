@@ -54,8 +54,8 @@ public sealed class DownloadJob(CatalogEntry entry, string libraryRoot, string m
             progress.Report(new DownloadProgress(FolderBytes(staging), expected, "Checking the files…"));
 
             var conf = Directory.GetFiles(staging, "*.conf").FirstOrDefault()
-                       ?? throw new DownloadFailedException([$"quickget made no machine. Its last words: {Tail(log)}"]);
-            var import = QuickemuImporter.Import(conf);
+                       ?? throw new DownloadFailedException(NoMachineMessage(Entry, log));
+            var import = WithoutUnusableDriverDisc(QuickemuImporter.Import(conf));
             var problems = MachineChecks.Problems(import.Machine, import.MachineDirectory).ToList();
             if (Entry.Os == "windows" && log.Contains("Microsoft blocked", StringComparison.OrdinalIgnoreCase))
                 problems.Insert(0, "Microsoft refused the automatic download. Download Windows from Microsoft's site in your browser, then choose the file.");
@@ -79,6 +79,39 @@ public sealed class DownloadJob(CatalogEntry entry, string libraryRoot, string m
             {
             }
         }
+    }
+
+    /// <summary>
+    /// quickget fetches the VirtIO driver disc for Windows Server itself, and the server it asks hands programs an error
+    /// page in its place (seen 2026-12-21: "virtio-win.iso" was HTML). The system's own disc had arrived, yet the whole
+    /// download was refused over the helper disc. A driver disc that is missing or is not the driver disc is left out:
+    /// Windows Server installs on the standard disk and network adapter it is given here, and the machine's Guest tools
+    /// card fetches the real disc when asked. A plain Windows machine is moved to those standard parts too, since its
+    /// Setup would see no VirtIO disk without the drivers.
+    /// </summary>
+    internal static QuickemuImport WithoutUnusableDriverDisc(QuickemuImport import)
+    {
+        var m = import.Machine;
+        var unusable = m.Media.Where(x => x.Role == MediaRole.Drivers && !GuestToolsDownload.IsDriverDisc(x.File)).ToList();
+        if (unusable.Count == 0) return import;
+        foreach (var disc in unusable)
+        {
+            try { File.Delete(disc.File); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        Log.Warn($"quickget's VirtIO driver disc ({string.Join(", ", unusable.Select(x => Path.GetFileName(x.File)))}) is not a driver disc; the machine is made without it.");
+        var plainWindows = m.Guest.Os == "windows";
+        return import with
+        {
+            Machine = m with
+            {
+                Media = [.. m.Media.Where(x => !unusable.Contains(x))],
+                Disks = plainWindows ? [.. m.Disks.Select((d, i) => i == 0 && d.Bus == DiskBus.Auto ? d with { Bus = DiskBus.Sata } : d)] : m.Disks,
+                Nics = plainWindows ? [.. m.Nics.Select((n, i) => i == 0 && n.Model is null ? n with { Model = "e1000" } : n)] : m.Nics,
+            },
+            Notes = [.. import.Notes, "The VirtIO driver disc could not be downloaded with the system. The machine's Guest tools card fetches it."],
+        };
     }
 
     /// <summary>The staging folder's name: the entry, then a unique tail, at most 48 characters (a short entry is not padded).</summary>
@@ -228,6 +261,26 @@ public sealed class DownloadJob(CatalogEntry entry, string libraryRoot, string m
         {
             return 0;
         }
+    }
+
+    /// <summary>
+    /// What to say when quickget ends without a machine. quickget finds each system's download by reading that
+    /// system's website, and a site that changed leaves its entry broken until quickget is updated (seen 2026-12-21 for
+    /// four systems of twenty-six: it handed curl an empty address). The message says whose fault that is and the way
+    /// around it; a release that is no longer offered is named as that.
+    /// </summary>
+    internal static IReadOnlyList<string> NoMachineMessage(CatalogEntry entry, string log)
+    {
+        var system = entry.DisplayName.Length > 0 ? entry.DisplayName : entry.Os;
+        var said = $"quickget said: {Tail(log)}";
+        if (log.Contains("is not a supported release", StringComparison.OrdinalIgnoreCase))
+            return [$"{system} {entry.Release} is no longer offered for download. Open the list again to see its current releases.", said];
+        return
+        [
+            $"The download catalog (quickget) could not find {system}'s download. When other systems download, the fault is in quickget's entry for {system}, which a quickget update corrects.",
+            $"Until then, download the disc from {system}'s own website and choose it as an installer disc image.",
+            said,
+        ];
     }
 
     private static string Tail(string log)
