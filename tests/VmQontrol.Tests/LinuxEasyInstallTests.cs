@@ -102,4 +102,21 @@ public sealed class LinuxEasyInstallTests
         Assert.Contains("passwd/username string janedoe", LinuxEasyInstall.Preseed(choices, hash), StringComparison.Ordinal);
         Assert.Contains("username: janedoe", LinuxEasyInstall.UbuntuAutoinstall(choices, hash), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// A Fedora-family live disc has the installer discs' boot kernel but starts a desktop, where nothing reads a
+    /// kickstart: Easy Install is not offered for it. The installer discs are answered as before.
+    /// </summary>
+    [Fact]
+    public void A_live_disc_is_not_offered_Easy_Install_and_an_installer_disc_is()
+    {
+        static LinuxInstaller On(params string[] files) => LinuxEasyInstall.Detect(files.Contains);
+        Assert.Equal(LinuxInstaller.None, On("images/pxeboot/vmlinuz", "images/pxeboot/initrd.img", "LiveOS/squashfs.img"));
+        Assert.Equal(LinuxInstaller.Anaconda, On("images/pxeboot/vmlinuz", "images/install.img", ".treeinfo"));
+        Assert.Equal(LinuxInstaller.Anaconda, On("images/pxeboot/vmlinuz", "images/install.img"));
+        Assert.Equal(LinuxInstaller.Anaconda, On(".treeinfo", "LiveOS/squashfs.img"));
+        Assert.Equal(LinuxInstaller.Ubuntu, On("casper/vmlinuz", "casper/initrd"));
+        Assert.Equal(LinuxInstaller.Debian, On("install.amd/vmlinuz", "install.amd/initrd.gz"));
+        Assert.Equal(LinuxInstaller.None, On("README"));
+    }
 }

@@ -53,11 +53,19 @@ public static class LinuxEasyInstall
     public static LinuxInstaller Detect(string iso)
     {
         using var files = IsoFiles.Open(iso);
-        if (files is null) return LinuxInstaller.None;
-        if (files.Exists("casper/vmlinuz") && (files.Exists("casper/initrd") || files.Exists("casper/initrd.gz"))) return LinuxInstaller.Ubuntu;
-        if (files.Exists("install.amd/vmlinuz") && files.Exists("install.amd/initrd.gz")) return LinuxInstaller.Debian;
-        if (files.Exists("images/pxeboot/vmlinuz") || files.Exists(".treeinfo")) return LinuxInstaller.Anaconda;
-        return LinuxInstaller.None;
+        return files is null ? LinuxInstaller.None : Detect(files.Exists);
+    }
+
+    /// <summary>The same from a disc's file list (<paramref name="exists"/> answers for one path).</summary>
+    internal static LinuxInstaller Detect(Func<string, bool> exists)
+    {
+        if (exists("casper/vmlinuz") && (exists("casper/initrd") || exists("casper/initrd.gz"))) return LinuxInstaller.Ubuntu;
+        if (exists("install.amd/vmlinuz") && exists("install.amd/initrd.gz")) return LinuxInstaller.Debian;
+        if (exists(".treeinfo")) return LinuxInstaller.Anaconda;
+        // A live disc of the Fedora family (Workstation Live, Bazzite) carries the same boot kernel as its installer
+        // discs but starts a desktop: nothing there reads a kickstart, so Easy Install has no one to answer.
+        if (exists("LiveOS/squashfs.img")) return LinuxInstaller.None;
+        return exists("images/pxeboot/vmlinuz") ? LinuxInstaller.Anaconda : LinuxInstaller.None;
     }
 
     /// <summary>Makes the answer media in <paramref name="machineDirectory"/> and returns what the machine must attach.</summary>
